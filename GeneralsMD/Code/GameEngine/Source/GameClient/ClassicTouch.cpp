@@ -476,6 +476,45 @@ void panReleaseVelocity( UnsignedInt liftMs, Real &velX, Real &velY )
 // Finger down.
 // ------------------------------------------------------------------------------------------------
 
+// The scroll step of LIST_SCROLL, applied to the current finger point: a real list follows the
+// finger directly, anything else in the menus gets wheel notches.  Shared by the motion handler
+// and the classification that starts the phase -- the motion that classified the drag must
+// count too, or a short swipe (one motion event, then up) scrolls nothing.
+void scrollListTo( Int px, Int py, UnsignedInt timestampMs )
+{
+	recordPanSample( (Real)px, (Real)py, timestampMs );	// the swipe's speed at lift, for the flick
+	if( s_touch.listBox != NULL )
+	{
+		if( listBoxAt( s_touch.downX, s_touch.downY ) == s_touch.listBox )
+		{
+			s_touch.listScrollCarry += (Real)( s_touch.listLastY - py );	// drag up = later rows
+			s_touch.listLastY = py;
+			const Int pixels = (Int)s_touch.listScrollCarry;
+			s_touch.listScrollCarry -= (Real)pixels;
+			if( pixels != 0 && GadgetListBoxScrollPixels( s_touch.listBox, pixels ) != pixels )
+				s_touch.listScrollCarry = 0.0f;	// hit an end: do not bank a jump for the way back
+		}
+	}
+	else
+	{
+		// Wheel mode (a menu swipe that began off a list): one notch per list row of drag,
+		// signed like Mouse.cpp writes them -- drag up (later rows) is a notch toward the user.
+		s_touch.listScrollCarry += (Real)( s_touch.listLastY - py );
+		s_touch.listLastY = py;
+		const Real notch = (Real)( TouchUI_listRow() > 1 ? TouchUI_listRow() : 1 );
+		while( s_touch.listScrollCarry >= notch )
+		{
+			pushMouseWheel( -1.0f, px, py );
+			s_touch.listScrollCarry -= notch;
+		}
+		while( s_touch.listScrollCarry <= -notch )
+		{
+			pushMouseWheel( 1.0f, px, py );
+			s_touch.listScrollCarry += notch;
+		}
+	}
+}
+
 void handleFingerDown( Int64 fingerID, Int px, Int py )
 {
 	touchTrace( "down", px, py, (Int)fingerID );
@@ -698,6 +737,7 @@ void handleFingerMotion( Int64 fingerID, Int px, Int py, UnsignedInt timestampMs
 				s_touch.listLastY = s_touch.downY;
 				s_touch.listScrollCarry = 0.0f;
 				touchTrace( "list_scroll", s_touch.downX, s_touch.downY, 0 );
+				scrollListTo( px, py, timestampMs );	// the motion that classified it counts too
 			}
 			else if( !( TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() ) )
 			{
@@ -711,6 +751,7 @@ void handleFingerMotion( Int64 fingerID, Int px, Int py, UnsignedInt timestampMs
 				s_touch.listLastY = s_touch.downY;
 				s_touch.listScrollCarry = 0.0f;
 				touchTrace( "menu_scroll", s_touch.downX, s_touch.downY, 0 );
+				scrollListTo( px, py, timestampMs );	// the motion that classified it counts too
 			}
 			else if( TheInGameUI != NULL && TheInGameUI->getPendingPlaceType() != NULL )
 			{
@@ -763,37 +804,7 @@ void handleFingerMotion( Int64 fingerID, Int px, Int py, UnsignedInt timestampMs
 		// Reforged Mobile Classic @port 2026-12-13 MYSOREZ has GadgetListBoxTouchScrollBegin/
 		// Move/End; this engine has the direct equivalent, GadgetListBoxScrollPixels, so the
 		// list follows the finger with no window-manager grab and nothing to release.
-		recordPanSample( (Real)px, (Real)py, timestampMs );	// the swipe's speed at lift, for the flick
-		if( s_touch.listBox != NULL )
-		{
-			if( listBoxAt( s_touch.downX, s_touch.downY ) == s_touch.listBox )
-			{
-				s_touch.listScrollCarry += (Real)( s_touch.listLastY - py );	// drag up = later rows
-				s_touch.listLastY = py;
-				const Int pixels = (Int)s_touch.listScrollCarry;
-				s_touch.listScrollCarry -= (Real)pixels;
-				if( pixels != 0 && GadgetListBoxScrollPixels( s_touch.listBox, pixels ) != pixels )
-					s_touch.listScrollCarry = 0.0f;	// hit an end: do not bank a jump for the way back
-			}
-		}
-		else
-		{
-			// Wheel mode (a menu swipe that began off a list): one notch per list row of drag,
-			// signed like Mouse.cpp writes them -- drag up (later rows) is a notch toward the user.
-			s_touch.listScrollCarry += (Real)( s_touch.listLastY - py );
-			s_touch.listLastY = py;
-			const Real notch = (Real)( TouchUI_listRow() > 1 ? TouchUI_listRow() : 1 );
-			while( s_touch.listScrollCarry >= notch )
-			{
-				pushMouseWheel( -1.0f, px, py );
-				s_touch.listScrollCarry -= notch;
-			}
-			while( s_touch.listScrollCarry <= -notch )
-			{
-				pushMouseWheel( 1.0f, px, py );
-				s_touch.listScrollCarry += notch;
-			}
-		}
+		scrollListTo( px, py, timestampMs );
 	}
 	else if( s_touch.phase == TouchState::SELECTING && fingerID == s_touch.finger1 )
 	{
