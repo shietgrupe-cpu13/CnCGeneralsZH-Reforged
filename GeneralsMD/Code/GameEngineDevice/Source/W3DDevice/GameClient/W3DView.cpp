@@ -81,6 +81,7 @@
 #include "GameLogic/AIPathfind.h"			///< For AI debug (yes, I'm cheating for now)
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/GhostObject.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -696,8 +697,7 @@ void W3DView::buildCameraTransform( Matrix3D *transform, CameraTransformSource s
 	* moved the view, to know where the draw will put it. */
 //-------------------------------------------------------------------------------------------------
 /** The part of a view the interface leaves open, in screen pixels: the whole view less the command
-	* bar's window along the bottom under Classic (wherever its stage put it), or the Red Alert style
-	* sidebar and the strip under it (HudLayoutForScreen, every HudWidth).  A hidden bar covers nothing. */
+	* bar's window along the bottom (wherever its stage put it).  A hidden bar covers nothing. */
 static IRegion2D cameraOpenView( Int originX, Int originY, Int width, Int height )
 {
 	IRegion2D open;
@@ -711,22 +711,10 @@ static IRegion2D cameraOpenView( Int originX, Int originY, Int width, Int height
 	if (bar == NULL || CinemaDirector_isHudHidden() || TheDisplay == NULL)
 		return open;
 
-	if (TheControlBar->isSidebarLayout())
-	{
-		HudLayoutRects r;
-		HudLayoutForScreen( TheDisplay->getWidth(), TheDisplay->getHeight(), HUD_LAYOUT_SIDEBAR, TheGlobalData->m_hudWidth, &r );
-		if (r.sidebar.lo.x > open.lo.x)
-			open.hi.x = min( open.hi.x, r.sidebar.lo.x );
-		if (r.strip.lo.y > open.lo.y)
-			open.hi.y = min( open.hi.y, r.strip.lo.y );
-	}
-	else
-	{
-		Int x, y;
-		bar->winGetScreenPosition( &x, &y );
-		if (y > open.lo.y)
-			open.hi.y = min( open.hi.y, y );
-	}
+	Int x, y;
+	bar->winGetScreenPosition( &x, &y );
+	if (y > open.lo.y)
+		open.hi.y = min( open.hi.y, y );
 	return open;
 }
 
@@ -736,6 +724,11 @@ static void widenRegion( Region2D &region, const Region2D &by )
 	region.hi.x = maxf( region.hi.x, by.hi.x );
 	region.lo.y = minf( region.lo.y, by.lo.y );
 	region.hi.y = maxf( region.hi.y, by.hi.y );
+}
+
+static Bool isFiniteTransform( const Matrix3D &transform )
+{
+	return transform[ 0 ].Is_Valid() && transform[ 1 ].Is_Valid() && transform[ 2 ].Is_Valid();
 }
 
 void W3DView::applyCameraConstraint( void )
@@ -748,6 +741,8 @@ void W3DView::applyCameraConstraint( void )
 	{
 		Matrix3D cameraTransform;
 		buildCameraTransform(&cameraTransform, CAMERA_AUTHORITATIVE_POSE);
+		if (!isFiniteTransform(cameraTransform))
+			return;	// aimCamera keeps the last good camera and logs this one
 		m_3DCamera->Set_Transform( cameraTransform );
 		calcCameraConstraints();
 	}
@@ -829,8 +824,7 @@ void W3DView::calcCameraConstraints()
 		}
 
 		/* Retail held every side of the world to that one distance, so the bar over the bottom of the
-			 screen hid the map's last rows at the bottom edge, and the Red Alert style sidebar a strip at
-			 the right one: only hiding the interface showed them.  Each side now goes as far as the part
+			 screen hid the map's last rows at the bottom edge: only hiding the interface showed them.  Each side now goes as far as the part
 			 of the view the interface leaves open needs to bring the map's edge up to it, the same 5%
 			 short of that edge as retail stops short of the screen's, and never less far than retail did.
 			 The open view's edges are measured on the ground through their midpoints and taken along the
@@ -1171,6 +1165,8 @@ void W3DView::aimCamera(CameraTransformSource source)
 		}
 	}
 
+	Real heldNearZ, heldFarZ;
+	m_3DCamera->Get_Clip_Planes(heldNearZ, heldFarZ);
 	m_3DCamera->Set_Clip_Planes(nearZ, farZ);
 	if (source != CAMERA_PRESENTED_BESIDE_TICK) applyCameraConstraint();
 
@@ -1180,6 +1176,26 @@ void W3DView::aimCamera(CameraTransformSource source)
 
 	// rebuild it (even if we just did it due to camera constraints)
 	buildCameraTransform( &cameraTransform, source );
+
+	/* The observer's director reads the ground under the camera's own corners to pick its next place, so
+		 one frame of a camera that is not a number stayed one for good, and the water drew from wherever
+		 that pointed (report 6783).  The last good camera stands instead, its clip planes with it, and the
+		 log says what built this one. */
+	if (!isFiniteTransform(cameraTransform))
+	{
+		m_3DCamera->Set_Clip_Planes(heldNearZ, heldFarZ);
+		static UnsignedInt s_lastLoggedFrame = 0xFFFFFFFFu;
+		const UnsignedInt frame = TheGameLogic ? TheGameLogic->getFrame() : 0;
+		if (frame / LOGICFRAMES_PER_SECOND != s_lastLoggedFrame / LOGICFRAMES_PER_SECOND)
+		{
+			s_lastLoggedFrame = frame;
+			DEBUG_LOG(("CAMERA NOT A NUMBER frame %u: at %g %g %g, zoom %g, angle %g, pitch %g %g, ground %g, offset %g %g %g, shake %g %g, shaker %g %g %g, height %g\n",
+				frame, m_pos.x, m_pos.y, m_pos.z, getZoom(), getAngle(), getPitch(), m_FXPitch, m_groundLevel,
+				m_cameraOffset.x, m_cameraOffset.y, m_cameraOffset.z, m_shakeOffset.x, m_shakeOffset.y,
+				m_shakerAngles.X, m_shakerAngles.Y, m_shakerAngles.Z, m_heightAboveGround));
+		}
+		return;
+	}
 
 	// The isometric camera: a 4 degree cone from far away is near enough orthographic that a tank
 	// is drawn the same size at the top of the screen as at the bottom.  It is not a real
@@ -1513,6 +1529,24 @@ static void drawDrawable( Drawable *draw, void *userData )
 	draw->draw( (View *)userData );
 
 }  // end drawDrawable
+
+/// GameClient::iterateDrawablesInRegion's job: drawDrawable for one whose draw is its own affair
+static Bool drawDrawableInJob( Drawable *draw, void *view )
+{
+	if (!draw->canDrawInJob())
+		return FALSE;
+	// the frame's own guard is the main thread's alone, and which units are drawn differs by seat
+	Thing::CachePeek drawingLeavesNoCache;
+	drawDrawable( draw, view );
+	return TRUE;
+}
+
+static void drawDrawablesInRegion( Region3D &region, View *view )
+{
+	Drawable::stepDrawClock();
+	W3DModelDraw::startDrawPass();
+	TheGameClient->iterateDrawablesInRegion( &region, drawDrawable, view, drawDrawableInJob );
+}
 
 // ------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -2111,7 +2145,7 @@ void W3DView::update(void)
 		Region3D wholeMap;
 		getWholeMapRegion( wholeMap );
 		if (drawsDrawables())
-			TheGameClient->iterateDrawablesInRegion( &wholeMap, drawDrawable, this );
+			drawDrawablesInRegion( wholeMap, this );
 		return;
 	}
 
@@ -2505,7 +2539,7 @@ void W3DView::update(void)
 	// render all of the visible Drawables
 	/// @todo this needs to use a real region partition or something
 	if (drawsDrawables())
-		TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawDrawable, this );
+		drawDrawablesInRegion( axisAlignedRegion, this );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2700,8 +2734,11 @@ void W3DView::recordPostDraw( void )
 	Int64 tIconStart = Clock_Ticks();
 #endif
 	TheDisplay->beginRecording( &m_postDraw );
+	// a crowd's health bars are three rectangles each, and one after another they are one draw
+	TheDisplay->beginBatch2D();
 	TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawablePostDraw, this );
 	TheGameClient->flushTextBearingDrawables();
+	TheDisplay->endBatch2D();
 	TheDisplay->endRecording();
 
 	// a picture drawn again beside the tick (phase 4) moves this list with its camera, by how far
@@ -3082,6 +3119,7 @@ void W3DView::draw( void )
 	// rotation or zoom keeps the sync point's layout; recording world anchors per entry fixes both
 	const ICoord2D shift = overlayShift();
 	TheDisplay->replayShifted( m_postDraw, shift.x, shift.y );
+	Direct3D11_World_Overlays_Drawn();
 
 	// Render 2D scene
 	W3DDisplay::m_2DScene->doRender( m_2DCamera );
@@ -3472,6 +3510,30 @@ View::WorldToScreenReturn W3DView::worldToScreenTriReturn( const Coord3D *w, ICo
 }  // end worldToScreenTriReturn
 
 //-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+Bool W3DView::worldToScreenScaled( const Coord3D &world, Coord2D *pixel, Real *pixelsPerUnit )
+{
+	if( m_3DCamera == NULL )
+		return FALSE;
+
+	const Vector3 point( world.x, world.y, world.z );
+	Vector3 logical;
+	const CameraClass::ProjectionResType projection = m_3DCamera->Project( logical, point );
+	if( projection != CameraClass::INSIDE_FRUSTUM && projection != CameraClass::OUTSIDE_FRUSTUM )
+		return FALSE;
+	pixel->x = m_originX + ( logical.X + 1.0f ) * 0.5f * getWidth();
+	pixel->y = m_originY + ( 1.0f - logical.Y ) * 0.5f * getHeight();
+
+	// the view plane is a unit from the camera, which looks down its own -Z
+	Vector3 inCamera;
+	Matrix3D::Inverse_Transform_Vector( m_3DCamera->Get_Transform(), point, &inCamera );
+	Vector2 planeLow, planeHigh;
+	m_3DCamera->Get_View_Plane( planeLow, planeHigh );
+	*pixelsPerUnit = getHeight() / ( ( planeHigh.Y - planeLow.Y ) * -inCamera.Z );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Using the W3D camera translate the screen coord to world coord */
 //-------------------------------------------------------------------------------------------------
 void W3DView::screenToWorld( const ICoord2D *s, Coord3D *w )
@@ -3627,9 +3689,21 @@ Int W3DView::iterateDrawablesInRegion( IRegion2D *screenRegion,
 //-------------------------------------------------------------------------------------------------
 Drawable *W3DView::pickDrawable( const ICoord2D *screen, Bool forceAttack, PickType pickType )
 {
+	const DrawableInfo *drawInfo = pickRenderObject( screen, forceAttack, pickType );
+	return drawInfo ? drawInfo->m_drawable : NULL;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool W3DView::pickRememberedStructure( const ICoord2D *screen, RememberedStructure *remembered )
+{
+	const DrawableInfo *drawInfo = pickRenderObject( screen, FALSE, PICK_TYPE_SELECTABLE );
+	return drawInfo && drawInfo->m_ghostObject && drawInfo->m_ghostObject->recall( remembered );
+}
+
+//-------------------------------------------------------------------------------------------------
+const DrawableInfo *W3DView::pickRenderObject( const ICoord2D *screen, Bool forceAttack, PickType pickType )
+{
 	RenderObjClass *renderObj = NULL;
-	Drawable *draw = NULL;
-	DrawableInfo *drawInfo = NULL;
 
 	// sanity
 	if( screen == NULL )
@@ -3663,21 +3737,14 @@ Drawable *W3DView::pickDrawable( const ICoord2D *screen, Bool forceAttack, PickT
 	//Don't check against translucent or hidden objects
 	RayCollisionTestClass raytest(lineseg,&result,COLL_TYPE_ALL,false,false);
 
-	if( W3DDisplay::m_3DScene->castRay( raytest, false, (Int)pickType ) )
+	if( W3DDisplay::m_3DScene->castRay( raytest, (Int)pickType ) )
 		renderObj = raytest.CollidedRenderObj;
 
-	// for right now there is no drawable data in a render object which is			 	// if we've found a render object, return our drawable associated with it,
-
+	// for right now there is no drawable data in a render object which is
 	// the terrain, therefore the userdata is NULL
 	/// @todo terrain and picking!
-	if( renderObj )
-		drawInfo = (DrawableInfo *)renderObj->Get_User_Data();
-	if (drawInfo)
-		draw=drawInfo->m_drawable;
-
-	return draw;
-
-}  // end pickDrawable
+	return renderObj ? (const DrawableInfo *)renderObj->Get_User_Data() : NULL;
+}
 
 //-------------------------------------------------------------------------------------------------
 /** convert a pixel (x,y) to a location in the world on the terrain.

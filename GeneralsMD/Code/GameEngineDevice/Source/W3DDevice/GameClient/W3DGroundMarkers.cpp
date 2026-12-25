@@ -92,11 +92,8 @@ static const UnsignedInt WHEEL_EASE_MS = 400;			///< a guard wheel step, as InGa
 static const Real RELEASE_SNAP = 0.22f;				///< seconds of the click's own motion, the designs' snap (d.snap); what a design starts later never shows
 static const UnsignedInt RELEASE_FADE_AT_MS = 100;	///< the fade starts this long after the click
 static const Real RELEASE_FADE = 0.3f;				///< and is gone this long after that: 0.4 s in all
-static const Real AREA_FADE = 0.3f;						///< a guard click's
 static const Real MANEUVER_EXIT = 260.0f;			///< how much of a turning drop's straight exit off its circle is drawn
-static const Real GUARD_LIFE = 5.0f;
 static const Int MAX_SHOTS = 24;
-static const Int MAX_GUARDS = 16;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // TINTS
@@ -477,8 +474,8 @@ enum Design
 /// a general's or a caster's variant of a design
 enum Variant { VARIANT_NONE, VARIANT_MOAB, VARIANT_NUKE, VARIANT_CHEM, VARIANT_DEMO };
 
-/** One zone with whatever goes with it: the aimed cursor (rebuilt every sync point), a click in its
-	* short release, or a selected guard's quiet circle. */
+/** One zone with whatever goes with it: the aimed cursor (rebuilt every sync point), or a click in
+	* its short release. */
 struct Marker
 {
 	RadiusCursorType type;
@@ -493,7 +490,6 @@ struct Marker
 	UnsignedInt pressMs;			///< t's zero
 	UnsignedInt clickMs;			///< tl's zero, 0 while aiming
 	ObjectID caster;
-	Bool guarding;
 	// the end
 	UnsignedInt fadeMs;
 	Real fadeSeconds;
@@ -533,7 +529,7 @@ struct Marker
 	Marker() :
 		type( RADIUSCURSOR_NONE ), family( FAMILY_AREA ), glyph( GLYPH_NONE ), glyphS( 0.0f ),
 		x( 0.0f ), y( 0.0f ), z( 0.0f ), R( 0.0f ), rFrom( 0.0f ), rMs( 0 ), k( 1.0f ),
-		pressMs( 0 ), clickMs( 0 ), caster( INVALID_ID ), guarding( FALSE ),
+		pressMs( 0 ), clickMs( 0 ), caster( INVALID_ID ),
 		fadeMs( 0 ), fadeSeconds( 0.5f ), dead( FALSE ),
 		lane( FALSE ), gap( FALSE ), arrow( FALSE ), exitStub( FALSE ), ex( 0.0f ), ey( 0.0f ), endX( 0.0f ), endY( 0.0f ),
 		ux( 1.0f ), uy( 0.0f ), L( 0.0f ), half( 0.0f ), chevUntil( 0.0f ),
@@ -566,7 +562,6 @@ struct ClickMark
 static Marker s_aim;
 static Bool s_aimOn = FALSE;
 static std::vector<Marker> s_shots;
-static std::vector<Marker> s_guards;
 static std::vector<ClickMark> s_clicks;
 static Bool s_taken = FALSE;		///< the take ran for this picture
 static Bool s_wet = FALSE;			///< something taken stands on water: the pass after the water has work
@@ -1093,34 +1088,6 @@ static Bool fadedOut( const Marker &m, UnsignedInt now )
 	return m.fadeMs != 0 && secondsSince( now, m.fadeMs ) >= m.fadeSeconds;
 }
 
-/// a guard click: snapped, quiet at 1.4 s, gone once a selected unit holds that post
-static void followGuard( Marker &m, UnsignedInt now, InGameUI *ui, Real tl )
-{
-	if( tl > GUARD_LIFE )
-	{
-		startFade( m, now, AREA_FADE );
-		return;
-	}
-	if( tl < 1.4f )
-		return;
-	const DrawableList *selected = ui->getAllSelectedDrawables();
-	if( selected == NULL )
-		return;
-	for( DrawableList::const_iterator it = selected->begin(); it != selected->end(); ++it )
-	{
-		Object *obj = (*it) ? (*it)->getObject() : NULL;
-		const AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
-		if( ai == NULL || !obj->isLocallyControlled() || ai->getCurrentStateID() != AI_GUARD )
-			continue;
-		const Coord3D *at = ai->getGuardLocation();
-		if( ( at->x - m.x ) * ( at->x - m.x ) + ( at->y - m.y ) * ( at->y - m.y ) < 100.0f )
-		{
-			m.dead = TRUE;		// the guard's own quiet circle stands there now
-			return;
-		}
-	}
-}
-
 /** Where a design's frame stands for the cursors' four triangles (cursorTris): its reach along the
 	* triangles' axis and square to it.  A round frame at its own radius, a strip at its length and half
 	* width; a frame with fittings on the axes (the repair's teeth, the paradrop's bulge, the neutron's
@@ -1249,71 +1216,14 @@ static void takeGround( Marker &m, UnsignedInt now )
 	m.wet = m.wet || m.laneWet;
 }
 
-/// a click: a guard's holds until its post is taken; a power's is its short release and nothing after,
-/// never the planes, missiles or gunship it sent
-static void updateShot( Marker &m, UnsignedInt now, InGameUI *ui )
+/// a click, a guard's too: its short release and nothing after, never the planes, missiles or gunship
+/// it sent
+static void updateShot( Marker &m, UnsignedInt now )
 {
 	m.wet = FALSE;		// takeGround says it again
-	if( m.family == FAMILY_GUARD )
-		followGuard( m, now, ui, secondsSince( now, m.clickMs ) );
-	else
-		startFade( m, m.clickMs + RELEASE_FADE_AT_MS, RELEASE_FADE );
+	startFade( m, m.clickMs + RELEASE_FADE_AT_MS, RELEASE_FADE );
 	if( fadedOut( m, now ) )
 		m.dead = TRUE;
-}
-
-/// the selected guards' quiet circles, one a post
-static void takeGuards( InGameUI *ui, UnsignedInt now )
-{
-	std::vector<Marker> old;
-	old.swap( s_guards );
-	const DrawableList *selected = ui->getAllSelectedDrawables();
-	if( selected == NULL )
-		return;
-	for( DrawableList::const_iterator it = selected->begin(); it != selected->end() && (Int)s_guards.size() < MAX_GUARDS; ++it )
-	{
-		Object *obj = (*it) ? (*it)->getObject() : NULL;
-		if( obj == NULL || !obj->isLocallyControlled() || obj->isEffectivelyDead() || obj->getContainedBy() )
-			continue;
-		const AIUpdateInterface *ai = obj->getAI();
-		if( ai == NULL || ai->getCurrentStateID() != AI_GUARD || ai->getGuardTargetType() != GUARDTARGET_LOCATION )
-			continue;
-		const Coord3D *at = ai->getGuardLocation();
-		Real radius = ai->getGuardRadius();
-		if( radius <= 0.0f )
-			radius = AIGuardMachine::getStdGuardRange( obj );
-		if( radius <= 0.0f )
-			continue;
-
-		Bool known = FALSE;
-		for( size_t i = 0; i < s_guards.size() && !known; ++i )
-			known = fabs( s_guards[ i ].x - at->x ) < 1.0f && fabs( s_guards[ i ].y - at->y ) < 1.0f && fabs( s_guards[ i ].R - radius ) < 1.0f;
-		if( known )
-			continue;
-
-		Marker m;
-		for( size_t i = 0; i < old.size(); ++i )
-			if( fabs( old[ i ].x - at->x ) < 1.0f && fabs( old[ i ].y - at->y ) < 1.0f && fabs( old[ i ].R - radius ) < 1.0f )
-			{
-				m = old[ i ];		// its grid with it
-				break;
-			}
-		m.type = RADIUSCURSOR_GUARD_AREA;
-		m.family = FAMILY_GUARD;
-		m.tint = TINT_WARM;
-		m.glyph = GLYPH_NONE;		// the shield over the unit stays (W3DInGameUI::drawGuardMarkers)
-		m.guarding = TRUE;
-		m.x = at->x;
-		m.y = at->y;
-		m.z = groundHeight( m.x, m.y );
-		m.R = radius;
-		m.rFrom = radius;
-		m.rMs = 0;
-		m.k = bandUnit( radius );
-		m.wet = FALSE;
-		takeGround( m, now );
-		s_guards.push_back( m );
-	}
 }
 
 /// the move and attack clicks InGameUI's hints hold, with their ground
@@ -1390,7 +1300,6 @@ void W3DGroundMarkers_reset( void )
 	s_aimOn = FALSE;
 	s_aim = Marker();
 	s_shots.clear();
-	s_guards.clear();
 	s_clicks.clear();
 	s_taken = FALSE;
 }
@@ -1445,7 +1354,7 @@ void W3DGroundMarkers_take( InGameUI *ui )
 
 	for( size_t i = 0; i < s_shots.size(); ++i )
 	{
-		updateShot( s_shots[ i ], now, ui );
+		updateShot( s_shots[ i ], now );
 		takeGround( s_shots[ i ], now );
 	}
 	for( size_t i = 0; i < s_shots.size(); )
@@ -1466,14 +1375,11 @@ void W3DGroundMarkers_take( InGameUI *ui )
 		takeGround( s_aim, now );
 	}
 
-	takeGuards( ui, now );
 	takeClicks( ui, now );
 
 	s_wet = s_aimOn && s_aim.wet;
 	for( size_t i = 0; i < s_shots.size(); ++i )
 		s_wet = s_wet || s_shots[ i ].wet;
-	for( size_t i = 0; i < s_guards.size(); ++i )
-		s_wet = s_wet || s_guards[ i ].wet;
 	s_taken = TRUE;
 }
 
@@ -2247,20 +2153,18 @@ static void drawDart( Real x, Real y, Real heading, Real scale, Real k, const Ti
 }
 
 /// the zone: a flat ring, the cursors' four triangles, the range scale and the brackets
-static void drawZone( const Marker &m, Real R, Real t, Real tl, Bool quiet, Real app )
+static void drawZone( const Marker &m, Real R, Real t, Real tl, Real app )
 {
 	const Real k = m.k, x = m.x, y = m.y, yaw = s_ctx.yaw;
-	const Real al = app * ( quiet ? 0.6f : 1.0f );
+	const Real al = app;
 	if( al <= 0.002f )
 		return;
 	// the cursor look (2026-11-24): one flat stroke in the colour with the dark line, no steel
-	const Real glow = ( tl >= 0.0f || quiet ) ? 1.0f : 0.78f + 0.22f * (Real)sin( 7.5f * t );
+	const Real glow = tl >= 0.0f ? 1.0f : 0.78f + 0.22f * (Real)sin( 7.5f * t );
 	ring( P_HAIR, x, y, R, FLAT_WIDE * 6.0f * k, scaled( m.tint, glow ), al, FALSE );
 
 	const Real flash = tl >= 0.0f ? MAX( 0.0f, 1.0f - tl / 0.5f ) : 0.0f;
 	cursorTris( x, y, R, R, yaw, k, t, tl, scaled( m.tint, 1.0f + 0.4f * flash ), al );
-	if( quiet )
-		return;
 
 	const Real spin = settle( 0.35f, t, tl, 0.25f * MARKER_PI );
 	const Real rc = R - 22.0f * k;
@@ -4087,8 +3991,8 @@ static void drawMarker( const Marker &m )
 	if( s_ctx.waterPass && !m.wet )
 		return;
 	const UnsignedInt now = s_ctx.now;
-	Real t = m.guarding ? 100.0f : secondsSince( now, m.pressMs );
-	Real tl = m.guarding ? 100.0f : ( m.clickMs != 0 ? secondsSince( now, m.clickMs ) : -1.0f );
+	Real t = secondsSince( now, m.pressMs );
+	Real tl = m.clickMs != 0 ? secondsSince( now, m.clickMs ) : -1.0f;
 	const Real age = tl;		// the click's ping runs on
 	if( m.family != FAMILY_GUARD && tl > RELEASE_SNAP )
 	{
@@ -4097,9 +4001,8 @@ static void drawMarker( const Marker &m )
 		tl = RELEASE_SNAP;
 	}
 	const Real fade = fadeOf( m, now );
-	const Real app = ( m.guarding ? 1.0f : smoothstep( 0.0f, 0.35f, t ) ) * fade;
+	const Real app = smoothstep( 0.0f, 0.35f, t ) * fade;
 	const Real R = currentRadius( m, now );
-	const Bool quiet = m.guarding || ( m.family == FAMILY_GUARD && tl >= 1.4f );
 
 	const Bool along = m.lane || designDrawsRoute( m );		// the lane's grids, or a route's in them
 	s_ctx.g1 = &m.grid;
@@ -4115,11 +4018,11 @@ static void drawMarker( const Marker &m )
 			drawLane( m, R, t, tl, app );
 		if( m.orbit )
 			drawOrbit( m, t, ( tl >= 0.0f ? 1.0f : 0.6f ) * app );
-		if( m.design != DESIGN_NONE && !m.guarding )
+		if( m.design != DESIGN_NONE )
 			drawDesign( m, R, t, tl, app );
 		else
 		{
-			drawZone( m, R, t, tl, quiet, app );
+			drawZone( m, R, t, tl, app );
 			drawGlyph( m, t, tl, app );
 		}
 		drawDrops( m, R, t, app );
@@ -4131,8 +4034,7 @@ static void drawMarker( const Marker &m )
 	s_ctx.g3 = &m.coarse;
 	s_ctx.w1 = &m.water;
 	s_ctx.w2 = NULL;
-	if( !m.guarding )
-		pingRing( m.x, m.y, R, m.k, age, m.tint, 0.001f * (Real)RELEASE_FADE_AT_MS + RELEASE_FADE );		// the whole release
+	pingRing( m.x, m.y, R, m.k, age, m.tint, 0.001f * (Real)RELEASE_FADE_AT_MS + RELEASE_FADE );		// the whole release
 }
 
 /// a move's or attack's click, the cursor's mark on the ground: four arrowheads on the screen's
@@ -4177,7 +4079,7 @@ static void drawPass( Bool waterPass, Bool shadeByShroud )
 {
 	if( !s_taken || !theAtlas.ok )
 		return;
-	if( !s_aimOn && s_shots.empty() && s_guards.empty() && ( waterPass || s_clicks.empty() ) )
+	if( !s_aimOn && s_shots.empty() && ( waterPass || s_clicks.empty() ) )
 		return;
 	// not in the water's mirror pass: they would lie on the reflection
 	if( ShaderClass::Is_Backface_Culling_Inverted() )
@@ -4224,8 +4126,6 @@ static void drawPass( Bool waterPass, Bool shadeByShroud )
 	theMarkerQuads.begin( eye, pull, shroud );
 	theAddQuads.begin( eye, pull, shroud );
 
-	for( size_t i = 0; i < s_guards.size(); ++i )
-		drawMarker( s_guards[ i ] );
 	for( size_t i = 0; i < s_shots.size(); ++i )
 		drawMarker( s_shots[ i ] );
 	if( s_aimOn )

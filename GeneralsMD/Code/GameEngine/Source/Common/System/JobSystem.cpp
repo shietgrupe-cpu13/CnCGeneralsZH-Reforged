@@ -23,9 +23,9 @@
 
 #include "PreRTS.h"
 #include "Common/JobSystem.h"
-#include "Common/CpuClusters.h"
 #include "Common/LogicThread.h"
 #include "Common/EarlyCommandLine.h"
+#include "Common/StackDump.h"
 #include "GameLogic/FPUControl.h"
 
 #include <atomic>
@@ -102,10 +102,10 @@ namespace
 		* (LOGIC-THREAD.md hazard 14).  Each one keeps the whole fork state described above. */
 	struct Pool
 	{
-		/** One lock, three conditions, each with a named predicate.  Nothing runs a job while holding
+		/** One lock, four conditions, each with a named predicate.  Nothing runs a job while holding
 			* it: it is taken to hand out a permit, to report a worker done, and to report one exited. */
 		std::mutex								lock;
-		std::condition_variable		workReadyCv;			// predicate: permits > 0 || quitting
+		std::condition_variable		workReadyCv;			// predicate: permits > 0 || background waiting || quitting
 		std::condition_variable		allDoneCv;				// predicate: workersBusy == 0
 		std::condition_variable		workerExitedCv;		// predicate: workersExited >= numWorkers
 
@@ -125,11 +125,19 @@ namespace
 		std::atomic<Int>		nextIndex{ 0 };
 		Int									count = 0;
 		Int									grain = 1;
+
+		// The job beside the forks (runInBackground), under lock like the rest.
+		enum BackgroundState { BACKGROUND_NONE, BACKGROUND_WAITING, BACKGROUND_RUNNING };
+		std::condition_variable		backgroundDoneCv;	// predicate: background == BACKGROUND_NONE
+		BackgroundState			background = BACKGROUND_NONE;
+		JobSystem::JobFunc	backgroundFn = NULL;
+		void								*backgroundContext = NULL;
 	};
 
 	Pool	s_mainPool;
 	Pool	s_logicPool;
 	Bool	s_running = FALSE;
+	Bool	s_backward = FALSE;		///< -joborder backward: an inline fork takes its last item first
 
 	/** The logic thread forks on its own pool, everything else on the main one.  A map's load or
 		* teardown tick runs on the main thread and forks there, which is safe because nothing else forks then. */
@@ -172,11 +180,28 @@ namespace
 		}
 	}
 
+	/** The background job, by whoever set it to BACKGROUND_RUNNING. */
+	void runBackgroundJob( Pool &pool )
+	{
+		const Bool wasInJob = s_inJob;
+		s_inJob = TRUE;
+		pool.backgroundFn( 0, pool.backgroundContext );
+		s_inJob = wasInJob;
+		{
+			std::lock_guard<std::mutex> lock( pool.lock );
+			pool.background = Pool::BACKGROUND_NONE;
+		}
+		pool.backgroundDoneCv.notify_all();
+	}
+
 	void workerMain( Pool *pool, Int slot )
 	{
 		s_isWorker = TRUE;
 		s_slot = slot;
 		LogicThread::t_isLogicWorker = pool->forLogic;
+#if defined(_WIN32)
+		ReserveCrashStack();
+#endif
 
 		/* The FPU control word is per-thread and a new thread starts on the CRT default, not on
 			 what setFPMode() left on the main thread.  A job that computes a float with a different
@@ -184,17 +209,31 @@ namespace
 			 a rare visual difference and never as a crash, so this is not optional even for work
 			 that never touches the simulation. */
 		setFPMode();
-		CpuClusters_pinThisThreadToFastCores();
 
 		for( ;; )
 		{
+			Bool takesBackground = FALSE;
 			{
 				std::unique_lock<std::mutex> lock( pool->lock );
-				pool->workReadyCv.wait( lock, [pool]{ return pool->permits > 0 || pool->quitting; } );
+				pool->workReadyCv.wait( lock, [pool]{ return pool->permits > 0 || pool->background == Pool::BACKGROUND_WAITING || pool->quitting; } );
 				if( pool->quitting )
 					break;
-				--pool->permits;
-				++pool->workersBusy;			// the forking thread waits for this one now
+				// the background job first: a fork goes on without this worker, and that job has only this one
+				takesBackground = pool->background == Pool::BACKGROUND_WAITING;
+				if( takesBackground )
+				{
+					pool->background = Pool::BACKGROUND_RUNNING;
+				}
+				else
+				{
+					--pool->permits;
+					++pool->workersBusy;			// the forking thread waits for this one now
+				}
+			}
+			if( takesBackground )
+			{
+				runBackgroundJob( *pool );
+				continue;
 			}
 
 			s_inJob = TRUE;
@@ -249,9 +288,9 @@ namespace
 
 	void stopPool( Pool &pool )
 	{
-		/* There is never work in flight here: parallel_for does not return until its fork has joined,
-			 so by the time anything can call this every worker is parked on workReadyCv, or on its
-			 way back to it with no permit waiting to be taken. */
+		/* There is never work in flight here: parallel_for does not return until its fork has joined and
+			 shutdown() finishes the background job first, so by the time anything can call this every worker
+			 is parked on workReadyCv, or on its way back to it with no permit waiting to be taken. */
 		{
 			std::lock_guard<std::mutex> lock( pool.lock );
 			pool.quitting = TRUE;
@@ -324,15 +363,15 @@ void JobSystem::init( Int workers )
 				 hardware_concurrency() is allowed to answer 0 when it cannot tell, which lands on -1
 				 and is clamped to no pool below - the supported single-threaded configuration. */
 			workers = (Int)std::thread::hardware_concurrency() - 1;
-			// a phone's slow cores take items the join then waits on (GitHub #321), so only its fast ones count
-			if( CpuClusters_fastCoreCount() > 0 )
-				workers = CpuClusters_fastCoreCount() - 1;
 		}
 	}
 	if( workers > MAX_WORKERS )
 		workers = MAX_WORKERS;
 	if( workers < 0 )
 		workers = 0;
+
+	char order[ 16 ];
+	s_backward = findEarlyCommandLineValue( L"-joborder", order, sizeof(order) ) && strcmp( order, "backward" ) == 0;
 
 	// ponytail: two pools of n each oversubscribe the cores while a tick and the render both fork;
 	// share one set of workers between them if a measurement ever says the render's short forks hurt
@@ -349,6 +388,7 @@ void JobSystem::shutdown( void )
 	if( !s_running )
 		return;
 
+	finishBackground();
 	stopPool( s_mainPool );
 	stopPool( s_logicPool );
 	s_running = FALSE;
@@ -412,7 +452,7 @@ void JobSystem::parallel_for( Int count, Int granularity, JobFunc fn, void *cont
 		const Bool wasInJob = s_inJob;
 		s_inJob = TRUE;
 		for( Int i = 0; i < count; ++i )
-			fn( i, context );
+			fn( s_backward ? count - 1 - i : i, context );
 		s_inJob = wasInJob;
 		return;
 	}
@@ -444,4 +484,38 @@ void JobSystem::parallel_for( Int count, Int granularity, JobFunc fn, void *cont
 		pool.fn = NULL;
 		pool.context = NULL;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// The logic pool's whoever calls: a map's teardown runs on the main thread and has to find the job the tick began.
+void JobSystem::runInBackground( JobFunc fn, void *context )
+{
+	finishBackground();
+	Pool &pool = s_logicPool;
+	{
+		std::lock_guard<std::mutex> lock( pool.lock );
+		pool.backgroundFn = fn;
+		pool.backgroundContext = context;
+		pool.background = Pool::BACKGROUND_WAITING;
+	}
+	if( pool.numWorkers <= 0 )
+		finishBackground();
+	else
+		pool.workReadyCv.notify_one();
+}
+
+//-------------------------------------------------------------------------------------------------
+void JobSystem::finishBackground( void )
+{
+	Pool &pool = s_logicPool;
+	{
+		std::unique_lock<std::mutex> lock( pool.lock );
+		if( pool.background != Pool::BACKGROUND_WAITING )
+		{
+			pool.backgroundDoneCv.wait( lock, [&pool]{ return pool.background == Pool::BACKGROUND_NONE; } );
+			return;
+		}
+		pool.background = Pool::BACKGROUND_RUNNING;
+	}
+	runBackgroundJob( pool );
 }

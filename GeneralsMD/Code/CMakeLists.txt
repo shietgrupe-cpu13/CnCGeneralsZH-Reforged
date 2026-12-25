@@ -32,11 +32,6 @@ else()
     set(ZH_PLATFORM_MACOS TRUE)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(ZH_PLATFORM_LINUX TRUE)
-  elseif(CMAKE_SYSTEM_NAME STREQUAL "Android")
-    # Android (build-android.sh, the NDK's toolchain): Linux's kernel and Bionic, Vulkan under SDL3's GPU,
-    # the game a shared library SDL's Java activity loads.  Its compiler defines __linux__ as well, so the
-    # sources take Linux's branches; what Android lacks (fontconfig, FFmpeg's build) is keyed on this.
-    set(ZH_PLATFORM_ANDROID TRUE)
   endif()
 endif()
 
@@ -110,18 +105,6 @@ if(ZH_PLATFORM_LINUX)
   else()
     message(WARNING "No ld.lld or mold: GNU ld cannot resolve the engine's circular static libraries in link order")
   endif()
-endif()
-
-# The NDK's Clang turns MSVC's `#pragma comment(lib, ...)` (GameMemory.cpp's GameEngine, profile.h's
-# profile.lib) into ELF dependent-library entries, and its LLD then refuses to link without libraries
-# that exist only as Windows names.
-if(ZH_PLATFORM_ANDROID)
-  add_link_options(-Wl,--no-dependent-libraries)
-  # Reforged Mobile Classic @port 14/12/2026 Android 15+ devices may run with 16 KB memory pages,
-  # and their installer refuses a native library whose ELF segments are not 16 KB aligned
-  # ("PAD segment not aligned").  NDK 27 doesn't align by default; on 4 KB-page devices the larger
-  # alignment only wastes a little file size.
-  add_link_options(-Wl,-z,max-page-size=16384)
 endif()
 
 # compile_commands.json: every source's exact compile command, which Tools/syntax_sweep.py and
@@ -278,6 +261,14 @@ if(MSVC)
   # what the 32-bit build had to ask for explicitly, and why it pinned the x87 precision control.
   # See dettrig.h and FPUControl.h.
   add_link_options(/DEBUG)
+  # The tick lives in functions of three instructions (Thing::getPosition, Object::getAIUpdateInterface,
+  # LogicThread::isInsideWindow) that sit in another .cpp than their callers, and only the linker can inline
+  # those.  With ten thousand units on the map it took the mean tick from 41 to 32 ms, on the same CRC.
+  # The price is a link that compiles the game a second time; -DZH_LTCG=OFF for a day of small edits.
+  option(ZH_LTCG "Optimise Release across source files when linking" ON)
+  if(ZH_LTCG)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+  endif()
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   # Keyed on the COMPILER, not the OS.  These flags are what a GCC or Clang build needs to compute
   # the simulation the way MSVC does, wherever it runs.  It used to read elseif(ZH_PLATFORM_MACOS), so
@@ -743,7 +734,8 @@ target_link_libraries(dx11texture PUBLIC dx11resource d3d9 d3d11 dxguid)
 # screen passes over it.  Depends on the device and on nothing else: it reads a
 # texture and writes a render target, and knows nothing about the state
 # translation the rest of the backend is.
-add_library(dx11post STATIC ${WW}/WW3D2/dx11post.cpp)
+add_library(dx11post STATIC ${WW}/WW3D2/dx11post.cpp ${WW}/WW3D2/dx11dlss.cpp
+  ${WW}/WW3D2/dx11framegen.cpp)
 set_target_properties(dx11post PROPERTIES CXX_STANDARD 17)
 target_include_directories(dx11post PUBLIC ${WW}/WW3D2)
 target_link_libraries(dx11post PUBLIC dx11device d3d11)
@@ -753,7 +745,8 @@ target_link_libraries(dx11post PUBLIC dx11device d3d11)
 # into a D3D11 pipeline at the moment of the draw.  Ties the five pieces above
 # together, which is why it is the last of them and the one with a drawing test.
 add_library(dx11backend STATIC ${WW}/WW3D2/dx11backend.cpp ${WW}/WW3D2/dx11water.cpp
-  ${WW}/WW3D2/dx11raygrid.cpp ${WW}/WW3D2/dx11rayao.cpp ${WW}/WW3D2/dx11raylights.cpp)
+  ${WW}/WW3D2/dx11raygrid.cpp ${WW}/WW3D2/dx11rayao.cpp ${WW}/WW3D2/dx11raylights.cpp ${WW}/WW3D2/dx11raybounce.cpp
+  ${WW}/WW3D2/dx11motion.cpp)
 set_target_properties(dx11backend PROPERTIES CXX_STANDARD 17)
 target_include_directories(dx11backend PUBLIC ${WW}/WW3D2)
 target_link_libraries(dx11backend PUBLIC dx11device dx11state dx11layout dx11resource
@@ -766,6 +759,7 @@ target_link_libraries(dx11backend PUBLIC dx11device dx11state dx11layout dx11res
 # live on Windows (the POSIX build leaves it out).
 add_library(ww3d2 STATIC
   ${WW}/WW3D2/FramGrab.cpp ${WW}/WW3D2/dx8webbrowser.cpp ${WW}/WW3D2/dx11runtime.cpp
+  ${WW}/WW3D2/dx11latency.cpp
   ${ZH_WW3D2_SOURCES}
 )
 target_include_directories(ww3d2
@@ -845,6 +839,9 @@ add_library(debuglib ALIAS debug)
 # debug.h asks the linker for this library by the build's name (#pragma comment(lib, "debugdebug.lib") under
 # _DEBUG), so a Debug build names it that way.  Release keeps debug.lib, the name it asks for there.
 set_target_properties(debug PROPERTIES OUTPUT_NAME_DEBUG debugdebug)
+# It starts itself through two pointers in the CRT's initialiser table (debug_debug.cpp, .CRT$XCB and
+# .CRT$XCY) that no code names, and ZH_LTCG throws those away.
+set_target_properties(debug PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
 
 # ---- profile --------------------------------------------------------------
 # EA's in-repo sampling/function profiler.  GameEngine includes profile.h, whose
@@ -908,9 +905,8 @@ endif()  # ZH_PLATFORM_WINDOWS - MIDL-generated browser dispatch
 # ---- gamespy --------------------------------------------------------------
 # Every platform (B6): the SDK is CMake-based and portable, and gameengine's online code - PeerThread,
 # BuddyThread, PersistentStorageThread, MainMenuUtils - calls 89 of its entry points.  Built for real
-# rather than stubbed, with Tools/vendor.sh's three patches applied (gamespy-strlwr-c-only.patch,
-# gamespy-gsi-unix.patch, which renames its _UNIX to GSI_UNIX so no engine file sees _UNIX, and
-# gamespy-android-no-cancel.patch, since Bionic has no pthread_cancel).  Nothing
+# rather than stubbed, with Tools/vendor.sh's two patches applied (gamespy-strlwr-c-only.patch and
+# gamespy-gsi-unix.patch, which renames its _UNIX to GSI_UNIX so no engine file sees _UNIX).  Nothing
 # in it runs until a player opens the online menus, and the services it would reach are gone.
 # PLAN.md called for hand-written stubs behind the five GameSpy* libs, but the
 # real SDK is open source (TheSuperHackers/GamespySDK, itself CMake-based), so
@@ -924,16 +920,6 @@ set(GS_SECURESECONNECT  OFF CACHE BOOL "" FORCE)
 set(GS_BUILD_TESTS      OFF CACHE BOOL "" FORCE)
 set(GS_INCLUDE_VOICE    OFF CACHE BOOL "" FORCE)
 add_subdirectory(${LIBSRC}/GameSpy ${CMAKE_CURRENT_BINARY_DIR}/gamespy)
-# Each SDK library sets POSITION_INDEPENDENT_CODE to BUILD_SHARED_LIBS, off here, which overrides the
-# NDK's default; Android's game is a shared library (libmain.so), and LLD refuses non-PIC code in one.
-if(ZH_PLATFORM_ANDROID)
-  foreach(gs_target gschat gscommon gscdkey gshttp gsgp gsgstats gsgt2 gsnatneg gspeer gspinger gspt gsqr
-      gsqr2 gssake gssc gsserverbrowsing gsvoice2 gswebservices)
-    if(TARGET ${gs_target})
-      set_target_properties(${gs_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    endif()
-  endforeach()
-endif()
 
 # ---- mbedtls --------------------------------------------------------------
 # mbedTLS 3.6.7 (Apache-2.0), fetched by both vendor scripts: the TLS under the online service's lobby
@@ -961,14 +947,9 @@ if(ZH_PLATFORM_POSIX)
   # Off: audio (miniaudio has that job), render (SDL's 2D renderer; D4 uses the GPU API directly),
   # camera, joystick, haptic, hidapi, power, sensor and tray, and the OpenGL/GLES video drivers, which
   # the GPU API does not use.  Tests, examples and install are off.
-  # Android keeps SDL's subsystems at their defaults: SDLActivity's Java side calls the audio, controller
-  # and HID natives at start, and a library built without them leaves those calls with nothing to bind.
-  set(_sdl_off_list SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_UNINSTALL)
-  if(NOT ZH_PLATFORM_ANDROID)
-    list(APPEND _sdl_off_list SDL_AUDIO SDL_RENDER SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_POWER
-                              SDL_SENSOR SDL_TRAY SDL_OPENGL SDL_OPENGLES)
-  endif()
-  foreach(_sdl_off ${_sdl_off_list})
+  foreach(_sdl_off SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_UNINSTALL
+                   SDL_AUDIO SDL_RENDER SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_POWER
+                   SDL_SENSOR SDL_TRAY SDL_OPENGL SDL_OPENGLES)
     set(${_sdl_off} OFF CACHE BOOL "" FORCE)
   endforeach()
   foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_GPU SDL_DIALOG)
@@ -1243,20 +1224,7 @@ endif()
 # the files BuildFingerprint.manifest lists (the tracked sources: Tools/fingerprint-manifest.sh writes it,
 # build_fingerprint_manifest checks it), line endings normalised.  The header is rewritten only when the
 # value changes, so a rebuild with nothing changed runs nothing and recompiles nothing.
-if(CMAKE_CROSSCOMPILING)
-  # A cross build (Android) cannot run what it compiles, so the build machine's own build_fingerprint does
-  # the hashing: any native build has one, and build-android.sh makes or finds it.
-  set(ZH_HOST_BUILD_FINGERPRINT "" CACHE FILEPATH "build_fingerprint built for the build machine (cross builds)")
-  if(NOT EXISTS "${ZH_HOST_BUILD_FINGERPRINT}")
-    message(FATAL_ERROR "A cross build needs -DZH_HOST_BUILD_FINGERPRINT=<the build machine's build_fingerprint>.")
-  endif()
-  add_executable(build_fingerprint IMPORTED)
-  set_target_properties(build_fingerprint PROPERTIES IMPORTED_LOCATION ${ZH_HOST_BUILD_FINGERPRINT})
-  set(ZH_FINGERPRINT_TOOL ${ZH_HOST_BUILD_FINGERPRINT})
-else()
-  add_executable(build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint/build_fingerprint.cpp)
-  set(ZH_FINGERPRINT_TOOL build_fingerprint)
-endif()
+add_executable(build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint/build_fingerprint.cpp)
 set(ZH_FINGERPRINT_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/BuildFingerprint.manifest)
 set(ZH_FINGERPRINT_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/fingerprint)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZH_FINGERPRINT_MANIFEST})
@@ -1266,9 +1234,9 @@ add_custom_command(
   OUTPUT ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
   BYPRODUCTS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${ZH_FINGERPRINT_DIR}
-  COMMAND ${ZH_FINGERPRINT_TOOL} ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
+  COMMAND build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E touch ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
-  DEPENDS ${ZH_FINGERPRINT_TOOL} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
+  DEPENDS build_fingerprint ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
   COMMENT "Build fingerprint over the tracked sources (N1)" VERBATIM)
 add_custom_target(build_fingerprint_header DEPENDS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp)
 add_dependencies(gameengine build_fingerprint_header)
@@ -1279,14 +1247,26 @@ target_include_directories(gameengine PRIVATE ${ZH_FINGERPRINT_DIR})
 file(GLOB ZH_FORK_TEXTURES CONFIGURE_DEPENDS LIST_DIRECTORIES false RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/Data/Art/Textures
      ${CMAKE_CURRENT_SOURCE_DIR}/Data/Art/Textures/*)
 list(FILTER ZH_FORK_TEXTURES INCLUDE REGEX "\\.([tT][gG][aA]|[dD][dD][sS])$")
-# The touch HUD's sheets a side (experiments/android-touch-mockups/sides.py): names of the fork's own, so a loose copy
-# draws without the list, and art only the phone's HUD shows; kept out so the INI CRC stays the desktop's.
-list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedHudTouch(Plates|Keys|Promote)(America|China|Gla)\\.dds$")
 # The lobbies' platform marks (Tools/platform_icons.py): a name of the fork's own, drawn only before a player's name in
 # the menus, so a build without them still joins one with them.
 list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedPlatforms\\.tga$")
-# The touch first-run question's two match shots (Tools/layout_cards.py): a name of the fork's own, drawn only on that menu card.
-list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedLayoutCards\\.tga$")
+# The options screen's and the online pages' icons (Tools/options_icons.py): the same, drawn only there.
+list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedOptionsIcons\\.tga$")
+# The battle pass's skin pictures (Tools/pass_skins.py): a name of the fork's own, drawn only on the online pages.
+list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedPassSkins\\.dds$")
+# A profile's medals (Tools/medals.py): the same.
+list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedMedals\\.dds$")
+# The missions page's shot of each campaign mission's ground: the same.
+list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedMission.*\\.dds$")
+# The versus load screen's hillside (LSScene.w3d and its LSGround* textures): names of the fork's own, drawn only
+# while a match loads, so a build without them still joins one with them (checksumModels skips LSScene too).
+list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^[Ll][Ss][Gg][Rr][Oo][Uu][Nn][Dd].*\\.([tT][gG][aA]|[dD][dD][sS])$")
+# The online home's clouds and ridges (Tools/stage_clouds.py, stage_land.py): names of the fork's own, drawn only behind
+# that screen, as are the LSGround* sheets of its land above.
+list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^LSSky.*\\.dds$")
+# The ground foliage atlas (Tools/foliage_atlas.py): a name of the fork's own, drawn only by the client's grass and
+# bushes, so repainting a cell does not refuse joins with the build before it.
+list(FILTER ZH_FORK_TEXTURES EXCLUDE REGEX "^ReforgedFoliage\\.tga$")
 list(SORT ZH_FORK_TEXTURES)
 set(ZH_FORK_TEXTURE_LINES "")
 foreach(_zh_texture IN LISTS ZH_FORK_TEXTURES)
@@ -1888,9 +1868,6 @@ if(ZH_PLATFORM_POSIX)
   # FFmpeg is built from the tarball Tools/vendor.sh keeps, into the build tree, with the Bink demuxer
   # and decoders only; the script deletes its 110MB of unpacked source afterwards (it says why).  It
   # reruns when the tarball or the script changes, and takes ~30s.
-  # Android builds it too, with the NDK's clang and its own make (a Windows build machine has no other),
-  # through bash, since Ninja on Windows cannot run a .sh by itself.  Bink/none, the API with no decoder,
-  # is no longer linked anywhere; it stays because the exe CRC fingerprints the tracked sources.
   set(FFMPEG_TARBALL ${LIBSRC}/FFmpeg/ffmpeg-8.1.2.tar.xz)
   if(NOT EXISTS ${FFMPEG_TARBALL})
     message(FATAL_ERROR "The FFmpeg source tarball is missing from Libraries/Source/FFmpeg - run Tools/vendor.sh.")
@@ -1927,24 +1904,13 @@ if(ZH_PLATFORM_POSIX)
       set(FFMPEG_POSIX_ARCH ${CMAKE_OSX_ARCHITECTURES})
     endif()
   endif()
-  set(FFMPEG_POSIX_OS "")
-  if(ZH_PLATFORM_ANDROID)
-    find_program(ZH_FFMPEG_MAKE make HINTS ${CMAKE_ANDROID_NDK}/prebuilt/${ANDROID_HOST_TAG}/bin NO_DEFAULT_PATH)
-    if(NOT ZH_FFMPEG_MAKE)
-      message(FATAL_ERROR "No make in the NDK's prebuilt/${ANDROID_HOST_TAG}/bin for FFmpeg's build.")
-    endif()
-    list(APPEND FFMPEG_POSIX_ENV "ZH_FFMPEG_MAKE=${ZH_FFMPEG_MAKE}")
-    set(FFMPEG_POSIX_CFLAGS "--target=${CMAKE_C_COMPILER_TARGET}")
-    set(FFMPEG_POSIX_ARCH aarch64)
-    set(FFMPEG_POSIX_OS android)
-  endif()
   find_program(ZH_BASH bash REQUIRED)
   add_custom_command(
     OUTPUT ${FFMPEG_POSIX_LIBS} ${FFMPEG_POSIX}/include/libavcodec/avcodec.h
     COMMAND ${CMAKE_COMMAND} -E env ${FFMPEG_POSIX_ENV}
             ${ZH_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-posix.sh ${FFMPEG_TARBALL}
             ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-work ${FFMPEG_POSIX} ${CMAKE_C_COMPILER} "${FFMPEG_POSIX_CFLAGS}"
-            "${FFMPEG_POSIX_ARCH}" "${FFMPEG_POSIX_OS}"
+            "${FFMPEG_POSIX_ARCH}"
     DEPENDS ${FFMPEG_TARBALL} ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-posix.sh
     COMMENT "Building FFmpeg 8.1.2's Bink decoders for the movies (V1)"
     VERBATIM)
@@ -1967,8 +1933,7 @@ if(ZH_PLATFORM_POSIX)
   target_sources(w3ddevice PRIVATE
     ${ZH_POSIX_RENDER_DIR}/SdlHazardCloud.cpp
     ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudEmbers.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudSharedShader.cpp)
+    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp)
   target_sources(w3ddevice PRIVATE
     ${ZH_POSIX_RENDER_DIR}/SdlReachOverlay.cpp
     ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayShader.cpp
@@ -2051,10 +2016,10 @@ endif()
 set(GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
 file(WRITE ${GENERATED}/BuildVersion.h
 "// Generated by CMake, standing in for Tools/buildVersionUpdate.\n"
-"#define VERSION_STRING \"v5.0.0\"\n"
-"#define VERSION_MAJOR 5\n"
+"#define VERSION_STRING \"v6.0.1\"\n"
+"#define VERSION_MAJOR 6\n"
 "#define VERSION_MINOR 0\n"
-"#define VERSION_BUILDNUM 0\n")
+"#define VERSION_BUILDNUM 1\n")
 file(WRITE ${GENERATED}/GeneratedVersion.h
 "// Generated by CMake, standing in for Tools/versionUpdate.\n"
 "#define LOCAL_BUILD_STRING \"0\"\n"
@@ -2199,13 +2164,16 @@ add_custom_command(TARGET generals POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_CURRENT_SOURCE_DIR}/Data/French
           ${CMAKE_CURRENT_SOURCE_DIR}/../Run/Data/French
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_CURRENT_SOURCE_DIR}/Data/Arabic
+          ${CMAKE_CURRENT_SOURCE_DIR}/../Run/Data/Arabic
   # The startup splash.  WinMain loads it from a loose file next to the exe, so
   # the fork's own artwork is a tracked master here rather than a hand-made file
   # in gitignored Run/.
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/Data/Install_Final.bmp
           ${CMAKE_CURRENT_SOURCE_DIR}/../Run/
-  # The three command bar plates per side, the smoke signals' ground marks and the
+  # The three command bar plates per side, the pings' ground light and the
   # SupW uplink's pink laser strip (Tools/pink_laser.py).  A loose texture beats every .big,
   # so these land in Run/Art/Textures where the W3D file system looks first.
   COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -2245,6 +2213,35 @@ set(FFMPEG_RUNTIME
 add_custom_command(TARGET generals POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${FFMPEG_RUNTIME} ${CMAKE_CURRENT_SOURCE_DIR}/../Run/)
+# DLSS Super Resolution (the Upscaler option's DLSS): NVIDIA's NGX library is built against the DLL runtime
+# and the game against the static one, so it lives in zhr_dlss.dll, built only where vendor.ps1 put the NGX
+# SDK (x64 alone has its library) and copied beside the exe with nvngx_dlss.dll, NVIDIA's model.  Without
+# them the game keeps EASU and says why in its log.
+set(NGX_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Source/NGX)
+if(EXISTS ${NGX_DIR}/include/nvsdk_ngx.h AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+  add_library(zhr_dlss SHARED Libraries/Source/ZhrDlss/zhr_dlss.cpp)
+  set_target_properties(zhr_dlss PROPERTIES CXX_STANDARD 17 MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+  target_include_directories(zhr_dlss PRIVATE ${WW}/WW3D2 ${NGX_DIR}/include)
+  target_link_libraries(zhr_dlss PRIVATE
+    $<IF:$<CONFIG:Debug>,${NGX_DIR}/lib/Windows_x86_64/nvsdk_ngx_d_dbg.lib,${NGX_DIR}/lib/Windows_x86_64/nvsdk_ngx_d.lib> d3d11)
+  add_dependencies(generals zhr_dlss)
+  # zhr_dlss.dll takes msvcp140 and vcruntime140 from the DLL runtime; they go beside it too, so a machine
+  # without the VC++ redistributable still loads it (Microsoft allows the app-local copy).
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+  include(InstallRequiredSystemLibraries)
+  set(ZHR_DLSS_RUNTIME)
+  foreach(library ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
+    get_filename_component(library_name ${library} NAME)
+    if(library_name MATCHES "^(msvcp140|vcruntime140|vcruntime140_1)\\.dll$")
+      list(APPEND ZHR_DLSS_RUNTIME ${library})
+    endif()
+  endforeach()
+  add_custom_command(TARGET generals POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:zhr_dlss> ${NGX_DIR}/bin/nvngx_dlss.dll ${ZHR_DLSS_RUNTIME} ${CMAKE_CURRENT_SOURCE_DIR}/../Run/)
+else()
+  message(STATUS "DLSS: no NGX SDK in ${NGX_DIR}, the Upscaler's DLSS falls back to EASU (Tools/vendor.ps1 fetches it)")
+endif()
 # The Direct3D 11 programs that ship with the game, compiled by Microsoft's d3dcompiler_47 when they were
 # recorded (Tools/record-dx11-shaders.ps1): next to the exe, where the backend reads them before compiling
 # anything.  Without them a first start compiles every program, and under Wine that took minutes (X2).
@@ -2306,14 +2303,7 @@ if(ZH_PLATFORM_POSIX)
     target_compile_definitions(sdldevice PRIVATE ZH_WINDOW_ICON)
   endif()
 
-  if(ZH_PLATFORM_ANDROID)
-    # libmain.so: SDLActivity loads it and calls the SDL_main that SDL_main.h makes of PosixMain's main.
-    add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)
-    set_target_properties(generals PROPERTIES OUTPUT_NAME main)
-    target_link_libraries(generals PRIVATE android log)
-  else()
-    add_executable(generals ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)
-  endif()
+  add_executable(generals ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)
   target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
   set_target_properties(generals PROPERTIES CXX_STANDARD 17)
   target_link_libraries(generals PRIVATE sdldevice installroot)
@@ -2629,6 +2619,9 @@ target_include_directories(test_terrain_subdivide PRIVATE ${CMAKE_CURRENT_SOURCE
 # W3DDevice/GameClient/TerrainRelief.h: the Ground Relief option's relief, made from the terrain atlas.
 add_lib_test(test_terrain_relief)
 target_include_directories(test_terrain_relief PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+# W3DDevice/GameClient/TerrainSnow.h: the Snow Cover option's drifts and the tracks through them.
+add_lib_test(test_terrain_snow)
+target_include_directories(test_terrain_snow PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
 # W3DDevice/GameClient/CloudShadowBake.h: the cloud shadow's texture, large cloud bodies made by noise.
 add_lib_test(test_cloud_shadow_bake)
 target_include_directories(test_cloud_shadow_bake PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
@@ -2777,7 +2770,8 @@ add_lib_test(test_engineshader engineshader)
 add_lib_test(test_dx11backend dx11backend dx11post)
 # The hazard clouds' text, which the backend compiles for DX11HazardCloud.cpp.
 target_sources(test_dx11backend PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudShader.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudShader.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudSharedShader.cpp)
 target_include_directories(test_dx11backend PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include)
 set_target_properties(test_dx11backend PROPERTIES CXX_STANDARD 17)
 add_lib_test(test_dx11post dx11post dx11device user32)
@@ -2841,7 +2835,10 @@ endif()
 # ZH_GAMEENGINE_SHARDS shards. "build.bat Release test changed" leaves the rmg label out unless the
 # generator changed (Tools/changed-tests.ps1).
 set(ZH_RMG_SLOW_TESTS
-  an_aod_map_walks_every_lane_from_its_entry_to_the_exit
+  an_aod_map_walks_every_lane_from_its_entry_to_the_exit_1_of_4
+  an_aod_map_walks_every_lane_from_its_entry_to_the_exit_2_of_4
+  an_aod_map_walks_every_lane_from_its_entry_to_the_exit_3_of_4
+  an_aod_map_walks_every_lane_from_its_entry_to_the_exit_4_of_4
   aod_no_structure_goes_up_round_a_lane_entry
   aod_lane_floor_hides_behind_its_rim_but_build_ground_is_in_reach
   a_generated_duel_keeps_its_starts_apart
@@ -2852,7 +2849,9 @@ set(ZH_RMG_SLOW_TESTS
   town_streets_meet_only_at_shared_ends_so_the_renderer_builds_junctions
   every_natural_map_has_a_river_a_wetland_and_a_ridge_with_passes
   a_seed_rolls_its_layout_and_each_layout_has_what_makes_it_one
-  start_positions_land_inside_the_map_with_room_between_them)
+  start_positions_land_inside_the_map_with_room_between_them
+  apocalypse_map_lets_the_dead_in_from_every_spawn_and_bridges_its_river
+  koth_hill_climbs_straight_up_from_every_start_with_no_step_or_cliff_cell)
 set(ZH_GAMEENGINE_SHARDS 4)
 set(_zh_gameengine_excludes --exclude=every_start_reaches_its_money_and_has_two_ways_out_)
 foreach(_zh_slow ${ZH_RMG_SLOW_TESTS})
@@ -2897,6 +2896,16 @@ if(ZH_PLATFORM_POSIX)
   add_executable(lan_broadcast_probe ${TESTS}/lan_broadcast_probe.cpp ${TESTS}/test_gameengine_stubs.cpp)
   target_link_libraries(lan_broadcast_probe PRIVATE gameengine posixdevice w3ddevice)
 endif()
+# A tool, not a test: writes generated maps to disk for Tools/RandomMapLab/rmg_sheet.py. Built by name only.
+add_executable(rmg_dump EXCLUDE_FROM_ALL ${TESTS}/rmg_dump.cpp ${TESTS}/test_gameengine_stubs.cpp)
+target_link_libraries(rmg_dump PRIVATE gameengine)
+if(ZH_PLATFORM_POSIX)
+  target_link_libraries(rmg_dump PRIVATE posixdevice w3ddevice)
+else()
+  target_sources(rmg_dump PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudUnsupported.cpp)
+endif()
+set_target_properties(rmg_dump PROPERTIES CXX_STANDARD 17)
 add_lib_test(test_terrain_golden gameengine)
 target_compile_definitions(test_terrain_golden PRIVATE
   TERRAIN_GOLDEN_FILE="${CMAKE_CURRENT_SOURCE_DIR}/Tests/terrain_golden.txt")
@@ -2983,10 +2992,10 @@ target_compile_definitions(test_gameengine PRIVATE
   OPTIONS_MENU_WND="${CMAKE_CURRENT_SOURCE_DIR}/Data/Window/Menus/OptionsMenuClassic.wnd"
   PLATE_TEXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Data/Art/Textures")
 
-# W3: these three link the engine without its device and WinMain, whose Debug-only names it reads
+# W3: these link the engine without its device and WinMain, whose Debug-only names it reads
 # (Tests/debug_build_stubs.cpp; empty outside _DEBUG).
 if(MSVC)
-  foreach(name test_gameengine test_terrain_golden test_water_grid test_oom)
+  foreach(name test_gameengine test_terrain_golden test_water_grid test_oom rmg_dump)
     target_sources(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Tests/debug_build_stubs.cpp)
     target_compile_definitions(${name} PRIVATE ZH_DEBUG_STUBS_ENGINE)
   endforeach()
@@ -3232,7 +3241,7 @@ find_program(ZH_SPIRV_VAL spirv-val)
 add_lib_test(test_shader_sdl ffvertex engineshader sdl3shadercompile)
 target_sources(test_shader_sdl PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudShader.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/SdlHazardCloudSharedShader.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudSharedShader.cpp)
 # Reflect the Linux Modern water blocks against their CPU upload structures.
 if(ZH_PLATFORM_LINUX)
   target_link_libraries(test_shader_sdl PRIVATE spirv-cross-c)
@@ -3343,26 +3352,11 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME optionsmenu_selfcheck
            COMMAND ${Python3_EXECUTABLE}
                    ${CMAKE_CURRENT_SOURCE_DIR}/Tools/optionsmenu_layout.py selfcheck)
-  # The peace time combo box is the same three-file agreement, in the two network lobby layouts:
-  # the menu code names ComboBoxPeaceTime, the layouts have to carry it, and Patch.str has to carry
-  # the entry captions, the tooltip, the corner countdown and the announcements.  A missing control
-  # is silent - the menu null checks it and the option just never appears - so it is checked here.
-  add_test(NAME peacetime_selfcheck
-           COMMAND ${Python3_EXECUTABLE}
-                   ${CMAKE_CURRENT_SOURCE_DIR}/Tools/peacetime_layout.py selfcheck)
   # The money column on the Tab screen, the same agreement: Diplomacy.cpp names the four controls of
   # each row, Data/Window/Diplomacy.wnd has to carry them, Patch.str their captions and messages.
   add_test(NAME diplomacy_selfcheck
            COMMAND ${Python3_EXECUTABLE}
                    ${CMAKE_CURRENT_SOURCE_DIR}/Tools/diplomacy_layout.py selfcheck)
-
-  # The campaign mission panel is the same agreement across four files: MainMenu.cpp names the
-  # mission buttons, Data/Window/Menus/MainMenu.wnd has to carry them, the groups in
-  # WindowTransitionsReforged.ini have to name windows that exist, and Patch.str has to carry the
-  # label.  A transition naming a missing window just never animates it, so it is checked here.
-  add_test(NAME mainmenu_selfcheck
-           COMMAND ${Python3_EXECUTABLE}
-                   ${CMAKE_CURRENT_SOURCE_DIR}/Tools/mainmenu_layout.py selfcheck)
 
   # The message boxes in the menu language: MessageBox.cpp looks the box's windows up by name and
   # lays them out on UIStyle's box, so both masters have to carry them at the one-line box's rects,
@@ -3378,41 +3372,17 @@ if(Python3_Interpreter_FOUND)
            COMMAND ${Python3_EXECUTABLE}
                    ${CMAKE_CURRENT_SOURCE_DIR}/Tools/singleplayer_layout.py selfcheck)
 
-  # The lobby settings tab moves the host's settings onto a page of their own in all three lobbies,
-  # and takes EA's superweapon checkbox out.  Same three-file agreement, plus one more failure the
-  # null checks make silent: a control left behind on the old row would be drawn under the chat log.
-  add_test(NAME lobbysettings_selfcheck
-           COMMAND ${Python3_EXECUTABLE}
-                   ${CMAKE_CURRENT_SOURCE_DIR}/Tools/lobbysettings_layout.py selfcheck)
-
-  # The skirmish and LAN rooms are laid out on one grid by arithmetic, and the mistake arithmetic
-  # makes is silent: a control drawn over its neighbour, or a button a few pixels off the edge the
-  # rest of its column stands on.  Both are checked here, with every window the menu code names.
-  add_test(NAME lobbyroom_selfcheck
-           COMMAND ${Python3_EXECUTABLE}
-                   ${CMAKE_CURRENT_SOURCE_DIR}/Tools/lobbyroom_layout.py selfcheck)
-
-  # The online screens stand on the room's grid the same way, and keep every window their callbacks
-  # look up: a gadget the design drops stays as a hidden window, so a lookup never comes back empty.
+  # The online screens are laid out on one grid by arithmetic, and the mistake arithmetic makes is
+  # silent: a control drawn over its neighbour, or a button a few pixels off the edge the rest of its
+  # column stands on.  They keep every window their callbacks look up as well: a gadget the design
+  # drops stays as a hidden window, so a lookup never comes back empty.
   add_test(NAME online_layout_selfcheck
            COMMAND ${Python3_EXECUTABLE}
                    ${CMAKE_CURRENT_SOURCE_DIR}/Tools/online_layout.py selfcheck)
 
-  # The LAN lobby on frame A's board: every window its callback looks up, nothing overlapping, the keys
-  # on the foot row's pitch.
-  add_test(NAME lanlobby_layout_selfcheck
-           COMMAND ${Python3_EXECUTABLE}
-                   ${CMAKE_CURRENT_SOURCE_DIR}/Tools/lanlobby_layout.py selfcheck)
-
-  # The map pickers stand where the rooms' seat table and map preview stand, read from the rooms'
-  # own layouts, so a room laid out again without the pickers following is caught here.
-  add_test(NAME mapselect_selfcheck
-           COMMAND ${Python3_EXECUTABLE}
-                   ${CMAKE_CURRENT_SOURCE_DIR}/Tools/mapselect_layout.py selfcheck)
-
   # A translation is a .str of thousands of lines, and one printf directive lost or reordered in any
   # of them reads the wrong argument the moment that line is formatted.  The check parses the tracked
-  # Turkish, German, Ukrainian, Russian and French masters the way GameText.cpp does, and against
+  # Turkish, German, Ukrainian, Russian, French and Arabic masters the way GameText.cpp does, and against
   # Run/EnglishZH.big when it is there.
   add_test(NAME gametext_selfcheck
            COMMAND ${Python3_EXECUTABLE}

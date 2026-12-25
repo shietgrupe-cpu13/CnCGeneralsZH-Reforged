@@ -43,6 +43,7 @@
 #include "Common/MiscAudio.h"
 #include "Common/Xfer.h"
 
+#include "GameClient/CaptureLook.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/Eva.h"
@@ -1095,9 +1096,17 @@ void SpecialAbilityUpdate::startPreparation()
         draw->setAnimationCompletionTime(data->m_preparationFrames);
 
       //Warn the victim so he might have a chance to react!
-      if( target && target->isLocallyControlled() )
+      if( target )
       {
-        TheEva->setShouldPlay( EVA_BuildingBeingStolen );
+        // Keep GLA Stealth buildings revealed while capture is in progress so re-cloaking does not abort capture (#336).
+        StealthUpdate *stealth = target->getStealth();
+        if( stealth )
+        {
+          stealth->keepDetected( 3 );
+          target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+        }
+        if( target->isLocallyControlled() )
+          TheEva->setShouldPlay( EVA_BuildingBeingStolen );
       }
       TheRadar->tryInfiltrationEvent( target );
       
@@ -1130,9 +1139,16 @@ void SpecialAbilityUpdate::startPreparation()
         }
 
         //Warn the victim so he might have a chance to react!
-        if( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING && target && target->isLocallyControlled() )
+        if( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING && target )
         {
-          TheEva->setShouldPlay( EVA_BuildingBeingStolen );
+          StealthUpdate *stealth = target->getStealth();
+          if( stealth )
+          {
+            stealth->keepDetected( 3 );
+            target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+          }
+          if( target->isLocallyControlled() )
+            TheEva->setShouldPlay( EVA_BuildingBeingStolen );
         }
         TheRadar->tryInfiltrationEvent( target );
 
@@ -1242,6 +1258,13 @@ Bool SpecialAbilityUpdate::continuePreparation()
         //It's been captured by a colleague, so cancel!
         return false;
       }
+
+      // Keep stealthed buildings revealed for the duration of the capture (#336).
+      if( StealthUpdate *stealth = target->getStealth() )
+      {
+        stealth->keepDetected( 3 );
+        target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+      }
         
       //Specialized code that specifically creates and looks up a laser update.
       for( std::list<ObjectID>::iterator it = m_specialObjectIDList.begin(); it != m_specialObjectIDList.end(); ++it )
@@ -1277,6 +1300,13 @@ Bool SpecialAbilityUpdate::continuePreparation()
         return false;
       }
 
+      // Keep stealthed buildings revealed for the duration of the capture (#336).
+      if( StealthUpdate *stealth = target->getStealth() )
+      {
+        stealth->keepDetected( 3 );
+        target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+      }
+
       if (data->m_doCaptureFX)
       {
         Drawable *targetDraw = target->getDrawable();
@@ -1288,21 +1318,25 @@ Bool SpecialAbilityUpdate::continuePreparation()
           Real denominator = MAX(1, data->m_preparationFrames);
           Real increment = 1.0f - ((Real)m_prepFrames / denominator );
           m_captureFlashPhase += ConvertRetailPerFrameRate( increment / 3.0f );
+          CaptureLook_note( target, getObject(), increment );
 
           Bool thisPhase = ( ((Int)m_captureFlashPhase) & 1 );// are we in a flashy phase this frame?
 
           if ( lastPhase && ( ! thisPhase ) ) 
           {
 
-            RGBColor myHouseColor; 
-            // the colour the capturer is drawn in on this screen, which the colour scheme option may
-            // have changed; it only tints the flash, so nothing in the simulation reads it
-            myHouseColor.setFromInt( clientColor( getObject()->getIndicatorColor() ) );
+            if ( !CaptureLook_replacesFlash() )
+            {
+              RGBColor myHouseColor;
+              // the colour the capturer is drawn in on this screen, which the colour scheme option may
+              // have changed; it only tints the flash, so nothing in the simulation reads it
+              myHouseColor.setFromInt( clientColor( getObject()->getIndicatorColor() ) );
 
-            Real saturation = TheGlobalData->m_selectionFlashSaturationFactor;
-            targetDraw->saturateRGB( myHouseColor, saturation );
+              Real saturation = TheGlobalData->m_selectionFlashSaturationFactor;
+              targetDraw->saturateRGB( myHouseColor, saturation );
 
-            targetDraw->flashAsSelected( &myHouseColor ); //In MY house color, not his!
+              targetDraw->flashAsSelected( &myHouseColor ); //In MY house color, not his!
+            }
 
             AudioEventRTS defectorTimerSound = TheAudio->getMiscAudio()->m_defectorTimerTickSound;
             defectorTimerSound.setObjectID( m_targetID );
@@ -1530,6 +1564,7 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
       }
 
       target->defect( object->getControllingPlayer()->getDefaultTeam(), ConvertRetailFrames( 1u ) ); // one retail frame of flash!
+      CaptureLook_noteWon( target, object );
 
       SpecialPowerModuleInterface *spmInterface = getMySPM();
       if (spmInterface && spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING )

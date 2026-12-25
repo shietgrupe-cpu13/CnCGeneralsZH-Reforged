@@ -57,6 +57,7 @@
  
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
+#include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
 
@@ -182,7 +183,7 @@ static void parseAllVetLevelsAsciiString( INI* ini, void* /*instance*/, void * s
 //-------------------------------------------------------------------------------------------------
 /* The laser object is looked up when the weapon fires, so a name nothing defines draws no beam.  A
 	 patch file loads after every object: one naming a laser the loaded data lacks (FixesReforged.ini's
-	 Lazr_PatriotLaserBeam on data without it) leaves the weapon the beam it had. */
+	 Lazr_PatriotLaserBeam under Contra) leaves the weapon the beam it had. */
 static void parseLaserName( INI* ini, void* /*instance*/, void * store, const void* /*userData*/ )
 {
 	AsciiString name = ini->getNextAsciiString();
@@ -270,8 +271,7 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "WeaponSpeed",							SPEED_FIELD( WeaponTemplate, m_weaponSpeed ) },		
 	{ "MinWeaponSpeed",						SPEED_FIELD( WeaponTemplate, m_minWeaponSpeed ) },		
 	{ "ScaleWeaponSpeed",					INI::parseBool,													NULL,							offsetof(WeaponTemplate, m_isScaleWeaponSpeed) },
-	{ "BallisticFlightTime",			SPEED_FIELD( WeaponTemplate, m_ballisticFlightFrames ) },
-	{ "BallisticPeakHeight",			INI::parseReal,													NULL,							offsetof(WeaponTemplate, m_ballisticPeakHeight) },
+	{ "BallisticRange",						INI::parseReal,													NULL,							offsetof(WeaponTemplate, m_ballisticRange) },
 	{ "WeaponRecoil",							INI::parseAngleReal,										NULL,							offsetof(WeaponTemplate, m_weaponRecoil) },		
 	{ "MinTargetPitch",						INI::parseAngleReal,										NULL,							offsetof(WeaponTemplate, m_minTargetPitch) },		
 	{ "MaxTargetPitch",						INI::parseAngleReal,										NULL,							offsetof(WeaponTemplate, m_maxTargetPitch) },		
@@ -360,8 +360,7 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(NULL)
 	m_weaponSpeed.setRaw( 19999980.0f );	// effectively instant
 	m_minWeaponSpeed.setRaw( 19999980.0f );	// effectively instant: dist/sec, 999999.0f a frame at the native speed
 	m_isScaleWeaponSpeed						= FALSE;
-	m_ballisticFlightFrames.setRaw( 0 );
-	m_ballisticPeakHeight						= 0.0f;
+	m_ballisticRange								= 0.0f;
 	m_weaponRecoil									= 0.0f;		// no recoil
 	m_minTargetPitch								= -PI;
 	m_maxTargetPitch								= PI;
@@ -597,20 +596,49 @@ Real WeaponTemplate::getUnmodifiedAttackRange() const
 }
 
 //-------------------------------------------------------------------------------------------------
-// A parabola that lands on time and peaks h over the line at mid flight leaves at a vertical speed of
-// (rise + 4h) over the flight time, against a horizontal speed of distance over the same time, so
-// the time cancels out of the pitch. A close target gets the steep lob, a far one the flat shot.
-Real WeaponTemplate::getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to) const
+// A shell leaves the muzzle at WeaponSpeed whatever the range, and gravity alone bends it down, so
+// the range sets the angle and the angle the arc. Two angles reach a target. The gun fires the low
+// one, straight at a close target and 45 degrees at BallisticRange, and lobs the high one only when
+// a building stands on the line or the ground rises into the low arc.
+// A parabola that peaks h over the line at mid flight takes T = sqrt(8h / g) to land and leaves at
+// (run, rise + 4h) / T; setting its speed to v gives h = (v^2 - g rise -+ sqrt(D)) / 4g, with
+// D = (v^2 - g rise)^2 - g^2 (run^2 + rise^2). A target out of reach (D < 0) gets the least-speed
+// shot, which peaks a quarter of the distance up: only that one leaves faster than WeaponSpeed.
+Real WeaponTemplate::getBallisticPeakHeight(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const
+{
+	const Real OUT_OF_REACH_PEAK_SHARE = 0.25f;
+	Real gravity = getBallisticGravity();
+	Real speed = m_weaponSpeed;
+	Real rise = to.z - from.z;
+	Real distance = sqrtf(sqr(to.x - from.x) + sqr(to.y - from.y) + sqr(rise));
+	Real reach = speed * speed - gravity * rise;
+	Real discriminant = sqr(reach) - sqr(gravity * distance);
+	Real groundPeakHeight = getBallisticGroundPeakHeight(from, to);
+	if (discriminant <= 0.0f)
+		return max(OUT_OF_REACH_PEAK_SHARE * distance, groundPeakHeight);
+
+	Real lowPeakHeight = (reach - sqrtf(discriminant)) / (4.0f * gravity);
+	// ponytail: a building is looked for on the straight line, not under the low arc itself; the low
+	// arc of a far shot already clears what stands on the line near either end.
+	Bool buildingInTheWay = TheAI && TheAI->pathfinder()->isGroundViewBlockedByObstacle(from, to, shooterID);
+	if (lowPeakHeight >= groundPeakHeight && !buildingInTheWay)
+		return lowPeakHeight;
+	return max((reach + sqrtf(discriminant)) / (4.0f * gravity), groundPeakHeight);
+}
+
+//-------------------------------------------------------------------------------------------------
+// The parabola leaves at a vertical speed of (rise + 4h) over the flight time, against a horizontal
+// speed of distance over the same time, so the time cancels out of the pitch.
+Real WeaponTemplate::getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const
 {
 	const Real PEAK_HEIGHT_TO_LAUNCH_RISE = 4.0f;
 	Real run = sqrtf(sqr(to.x - from.x) + sqr(to.y - from.y));
-	Real peakHeight = max(m_ballisticPeakHeight, getBallisticGroundPeakHeight(from, to));
-	return ATan2(to.z - from.z + PEAK_HEIGHT_TO_LAUNCH_RISE * peakHeight, run);
+	return ATan2(to.z - from.z + PEAK_HEIGHT_TO_LAUNCH_RISE * getBallisticPeakHeight(from, to, shooterID), run);
 }
 
 //-------------------------------------------------------------------------------------------------
 // The least peak over the line that keeps the parabola off the ground between, zero when the line
-// is clear. EA's arc sat FirstHeight over the highest ground on the way; a BallisticPeakHeight over
+// is clear. EA's arc sat FirstHeight over the highest ground on the way; a fixed peak over
 // the line alone sent an Inferno shell fired over a ridge into the hillside. At share t of the run
 // the parabola stands 4 * peak * t * (1 - t) over the line, so each sample of the ground asks for a
 // peak and the highest ask wins. The ground next to either end is the launcher's and the target's
@@ -1536,6 +1564,14 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+
+		// grass and trees answer it on the client alone: a flame of any size sets them alight, a blast
+		// as wide as a shell's throws them about; a rifle round or a missile's 5 does neither
+		const Real FOLIAGE_BLAST_FROM_RADIUS = 20.0f;
+		const Bool flame = damageType == DAMAGE_FLAME;
+		if (pos && (flame ? radius > 0.0f : radius >= FOLIAGE_BLAST_FROM_RADIUS))
+			TheGameClient->foliageHit(pos, radius, flame);
+
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);
@@ -1815,6 +1851,9 @@ WeaponTemplate *WeaponStore::findWeaponTemplatePrivate( NameKeyType key ) const
 	if( it != m_weaponTemplateHashMap.end() )
 		return it->second;
 
+	NameKeyType retailKey;
+	if( TheModNamespace.findRetailKey( key, MODNAME_WEAPON, &retailKey ) )
+		return findWeaponTemplatePrivate( retailKey );
 	return NULL;
 
 }
@@ -2073,8 +2112,8 @@ void WeaponStore::postProcessLoad()
 		else
 		{
 			/* The first definition stands and the block is read and dropped.  WeaponReforged.ini keeps
-				 copies of EA weapons FixesReforged.ini hands out; where the loaded data has the weapon, its
-				 own wins.
+				 copies of EA weapons FixesReforged.ini hands out, for a mod whose Weapon.ini leaves them out
+				 (Contra has no Demo_DestroyedWeapon); where the loaded data has the weapon, its own wins.
 				 This used to return mid-block, and the next field line stopped the load as an unknown block.
 				 A map.ini block lands here too, as it did in retail: EA parsed it into a copy nothing pointed
 				 at, and the campaign was tuned with those edits lost.  Applying them gave Generals USA04's
@@ -2089,7 +2128,7 @@ void WeaponStore::postProcessLoad()
 	}
 	else if (ini->getLoadType() == INI_LOAD_MULTIFILE)
 	{
-		// A Weapon.ini without this weapon: the block is read into a scratch template and
+		// A mod's Weapon.ini without this weapon: the block is read into a scratch template and
 		// dropped, as ThingFactory::parseObjectDefinition does for a missing object.
 		DEBUG_LOG(("[LINE: %d in '%s'] Weapon '%s' is patched but was never defined; the block is skipped.\n", ini->getLineNum(), ini->getFilename().str(), c));
 		WeaponTemplate *scratch = newInstance(WeaponTemplate);
@@ -3155,7 +3194,7 @@ Bool Weapon::privateFireWeapon(
 			// go through other weapons in weapon set
 			// set their m_whenWeCanFireAgain to this guy's delay
 			// set their m_status to this guy's status
-			// Only a weapon of the set itself: a FireWeaponUpdate gun is not one, and a Patriot's
+			// Only a weapon of the set itself: a FireWeaponUpdate gun is not one, and ShockWave's EMP Patriot
 			// emitter firing every 750 ms held the battery's missiles in their wait for good.
 
 			if ( sourceObj->isReloadTimeShared() && sourceObj->getWeaponInWeaponSlot( m_wslot ) == this )
@@ -3926,9 +3965,15 @@ void Weapon::xfer( Xfer *xfer )
 		xfer->xferAsciiString(&tmplName);
 		if (xfer->getXferMode() == XFER_LOAD)
 		{
-			m_template = TheWeaponStore->findWeaponTemplate(tmplName);
-			if (m_template == NULL)
+			// The weapon keeps the template it was made with when the save's is gone: the load ends here with
+			// its error box, but the half-loaded match is still torn down, and that asks weapons their range.
+			const WeaponTemplate *saved = TheWeaponStore->findWeaponTemplate(tmplName);
+			if (saved == NULL)
+			{
+				DEBUG_LOG(("Weapon::xfer: the save's weapon '%s' is not in this game's data\n", tmplName.str()));
 				throw INI_INVALID_DATA;
+			}
+			m_template = saved;
 		}
 	}
 

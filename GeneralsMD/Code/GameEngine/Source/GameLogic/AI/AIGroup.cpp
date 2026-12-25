@@ -1922,11 +1922,15 @@ static void crowdSeedLanesAlongWaypoint( AIGroup *group, std::list<Object *>& me
 {
 	if (group == NULL || way == NULL)
 		return;
-	/* A waypoint path in a mission is a route a scripter drew, down a road between what the cinematic
-		 puts on either side of it.  With a lane each, China's parade fanned out 80 feet across the road and
-		 off it, so the team drives its own offsets, as in EA's game. */
-	if (TheGameLogic->isMissionGame())	// a co-op mission too (COOP-MISSIONS.md)
+	/* Lanes are for the waves a skirmish computer sends up an approach.  Every other path, and any path in a
+		 mission, is a route a scripter drew, down a road between what stands on either side of it.  With a lane
+		 each, China's parade fanned out 80 feet across the road and off it, and a convoy on a custom skirmish
+		 map 98 (SUPZH's report), so the team drives its own offsets, as in EA's game. */
+	if (TheGameLogic->isMissionGame() || !way->isOnSkirmishApproach())	// a co-op mission too (COOP-MISSIONS.md)
+	{
+		crowdClearLanes( members );		// and none left over from the order before
 		return;
+	}
 	Coord2D min, max;
 	Coord3D center;
 	group->getMinMaxAndCenter( &min, &max, &center );
@@ -1959,7 +1963,7 @@ static Bool tunnelPaysFor( const Object *member, const Object *entrance, const C
 /**
  * Move to given position(s)
  */
-void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, CommandSourceType cmdSource )
+void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, CommandSourceType cmdSource, Bool takeLanes )
 {
 
   Coord3D position = *p_posIn;
@@ -2175,7 +2179,7 @@ void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, Com
 	groupDir.x = pos->x - center.x;
 	groupDir.y = pos->y - center.y;
 	const Coord3D groupCenter = center;
-	Bool spreadLanes = groupDir.length() > 1.0f;
+	Bool spreadLanes = takeLanes && groupDir.length() > 1.0f;
 	crowdClearLanes( m_memberList );	// this order replaces the last one, spread or no spread
 
 	if (spreadLanes)
@@ -2388,6 +2392,21 @@ void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, Com
 				m_memberListSize, corridorMS, ordersMS));
 	}
 #endif
+}
+
+/**
+ * Move to the waypoint a map's script named
+ */
+void AIGroup::groupMoveToWaypoint( const Waypoint *way )
+{
+	groupMoveToPosition( way->getLocation(), FALSE, CMD_FROM_SCRIPT, FALSE );
+
+	for (std::list<Object *>::iterator i = m_memberList.begin(); i != m_memberList.end(); ++i)
+	{
+		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
+		if (ai != NULL)
+			ai->headForScriptWaypoint( way );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3226,6 +3245,30 @@ void AIGroup::groupEnter( Object *obj, CommandSourceType cmdSource )
 				continue;
 			}
 			ai->aiEnter( obj, cmdSource );
+		}
+	}
+}
+
+/**
+ * The members, transports that can move, go to passenger and take it in.  One already beside it stays put
+ * and calls it, or a Chinook on the ground would take off and land again to cover two steps.
+ */
+void AIGroup::groupFetchPassenger( Object *passenger, CommandSourceType cmdSource )
+{
+	std::list<Object *>::iterator i;
+	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
+	{
+		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+		if( AIFetchPassengerState::isBeside( *i, passenger ) )
+		{
+			ai->aiIdle( cmdSource );
+			passenger->getAIUpdateInterface()->aiEnter( *i, cmdSource );
+		}
+		else
+		{
+			ai->aiFetchPassenger( passenger, cmdSource );
 		}
 	}
 }

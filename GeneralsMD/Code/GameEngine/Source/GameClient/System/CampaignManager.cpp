@@ -54,7 +54,9 @@
 
 #include "GameClient/CampaignManager.h"
 
+#include "Common/FileSystem.h"
 #include "Common/INI.h"
+#include "Common/PlayerTemplate.h"
 #include "Common/Xfer.h"
 #include "GameClient/ChallengeGenerals.h"//For TheChallengeGenerals, so I can save it too.
 #include "GameClient/GameClient.h"
@@ -105,6 +107,14 @@ void INI::parseCampaignDefinition( INI *ini )
 	DEBUG_ASSERTCRASH( TheCampaignManager, ("parseCampaignDefinition: Unable to Get TheCampaignManager\n") );
 	if( !TheCampaignManager )
 		return;
+
+	// a mod's campaign is "M<n>~CHALLENGE_0", beside retail's CHALLENGE_0 instead of over it
+	if( TheModNamespace.getActive() >= 0 )
+	{
+		AsciiString modded;
+		modded.format( "M%d~%s", TheModNamespace.getActive() + 1, name.str() );
+		name = modded;
+	}
 
 	// If we have a previously allocated Campaign
 	campaign = TheCampaignManager->newCampaign( name );
@@ -255,6 +265,18 @@ void CampaignManager::init( void )
 	// the original Generals campaigns as GEN_USA, GEN_GLA and GEN_CHINA: under their own names
 	// newCampaign would let them replace Zero Hour's
 	ini.load( AsciiString( "Data\\INI\\CampaignReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
+	// each mod's own, its campaigns and maps under its M<n>~ names
+	for( Int mod = 0; TheGlobalData && TheGlobalData->m_modFactions && mod < (Int)TheGlobalData->m_mods.size(); ++mod )
+	{
+		AsciiString path;
+		path.format( "Data\\INI\\M%d~Campaign.ini", mod + 1 );
+		if( !TheFileSystem->doesFileExist( path.str() ) )
+			continue;
+		TheModNamespace.setActive( mod );
+		INI modIni;
+		modIni.load( path, INI_LOAD_OVERWRITE, NULL );
+		TheModNamespace.setActive( -1 );
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -416,6 +438,16 @@ void CampaignManager::parseMissionPart( INI* ini, void *instance, void *store, c
 
 	Mission *mission = ((Campaign*)instance)->newMission(name );
 	ini->initFromINI(mission, myFieldParse);
+
+	// a mod's mission plays the mod's own map: "Maps\X\M<n>~X.map" (FileSystem::splitModName)
+	if( TheModNamespace.getActive() >= 0 && mission->m_mapName.isNotEmpty() )
+	{
+		const std::string path = mission->m_mapName.str();
+		const size_t at = ModNamespace::lastPathPart( path );
+		AsciiString modded;
+		modded.format( "%sM%d~%s", path.substr( 0, at ).c_str(), TheModNamespace.getActive() + 1, path.c_str() + at );
+		mission->m_mapName = modded;
+	}
 }
 	
 
@@ -482,7 +514,7 @@ void CampaignManager::xfer( Xfer *xfer )
 	if( xfer->getXferMode() == XFER_LOAD )
 	{
 		setCampaignAndMission( currentCampaign, currentMission );
-		// a save from other data (one since changed) names a campaign or a mission this
+		// a save from other data (a mod's, or one since changed) names a campaign or a mission this
 		// Campaign.ini lacks; the load fails with the error box instead of a mission that is not there
 		if( currentCampaign.isNotEmpty() && ( m_currentCampaign == NULL || ( currentMission.isNotEmpty() && m_currentMission == NULL ) ) )
 		{
@@ -531,6 +563,27 @@ void CampaignManager::xfer( Xfer *xfer )
 		Int playerTemplateNum = TheChallengeGenerals->getCurrentPlayerTemplateNum();
 		xfer->xferInt(&playerTemplateNum);
 		m_xferChallengeGeneralsPlayerTemplateNum = playerTemplateNum;
+	}
+
+	/* The save keeps the general's army as a number in the army list it was made with, and a mod's list is
+		 another: loaded without that mod the number led past the end of the list and the mission's start
+		 crashed on it (reports 6552, 6583).  The campaign names the general whatever the list holds. */
+	if( xfer->getXferMode() == XFER_LOAD && m_currentCampaign && m_currentCampaign->m_isChallengeCampaign )
+	{
+		const GeneralPersona *general = TheChallengeGenerals ? TheChallengeGenerals->getPlayerGeneralByCampaignName( currentCampaign ) : NULL;
+		const Int army = general ? ThePlayerTemplateStore->getTemplateNumByName( general->getPlayerTemplateName() ) : -1;
+		if( army >= 0 )
+		{
+			m_xferChallengeGeneralsPlayerTemplateNum = army;
+			if( TheChallengeGameInfo )
+				TheChallengeGameInfo->getSlot( 0 )->setPlayerTemplate( army );
+		}
+		else if( ThePlayerTemplateStore->getNthPlayerTemplate( m_xferChallengeGeneralsPlayerTemplateNum ) == NULL )
+		{
+			DEBUG_LOG(( "CampaignManager: the save's general (campaign '%s', army %d) is not in this game's data\n",
+									currentCampaign.str(), m_xferChallengeGeneralsPlayerTemplateNum ));
+			throw XFER_UNKNOWN_STRING;
+		}
 	}
 
 }  // end xfer

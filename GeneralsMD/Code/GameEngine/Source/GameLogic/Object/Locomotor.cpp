@@ -319,7 +319,7 @@ static Bool Locomotor_projectileChasesStraight(Object* obj, const Vector3& toGoa
 //-------------------------------------------------------------------------------------------------
 // A missile that holds its cruise height until it has locked keeps EA's whole flight: level at the
 // preferred height, then the cheat straight down onto the goal. Its data can count on that.
-// A cluster missile that holds 500 until 0.01 from its goal and splits into warheads where it
+// ShockWave's cluster missile holds 500 until 0.01 from its goal and splits into warheads where it
 // passes 420 over the ground coming down. The cruise curve split it 180 to 270 short of the aim;
 // held level, the arc after the lock looped it 230 past, the goal lying almost straight under a
 // level nose. A Scud or a Tomahawk dives before its lock and keeps the curve.
@@ -687,7 +687,8 @@ LocomotorTemplate* LocomotorStore::findLocomotorTemplate(NameKeyType namekey)
   LocomotorTemplateMap::iterator it = m_locomotorTemplates.find(namekey);
   if (it == m_locomotorTemplates.end())
 	{
-		return NULL;
+		NameKeyType retailKey;
+		return TheModNamespace.findRetailKey(namekey, MODNAME_LOCOMOTOR, &retailKey) ? findLocomotorTemplate(retailKey) : NULL;
 	}
 	else
 		return (*it).second;
@@ -702,7 +703,8 @@ const LocomotorTemplate* LocomotorStore::findLocomotorTemplate(NameKeyType namek
   LocomotorTemplateMap::const_iterator it = m_locomotorTemplates.find(namekey);
   if (it == m_locomotorTemplates.end())
 	{
-		return NULL;
+		NameKeyType retailKey;
+		return TheModNamespace.findRetailKey(namekey, MODNAME_LOCOMOTOR, &retailKey) ? findLocomotorTemplate(retailKey) : NULL;
 	}
 	else
 	{
@@ -1967,17 +1969,21 @@ void Locomotor::turnVehicle(Object* obj, PhysicsBehavior *physics, Real yaw)
 	/* Treads and tyres grip: the speed along the nose turns with it. Left alone, physics kept it on
 		 the old line and only the sideways friction wore it off, so a vehicle turning at speed skidded
 		 wide of where it was steering. A sideways push from a collision is not the vehicle's own speed
-		 and is left to the friction. */
-	Real forward = physics->getForwardSpeed2D();
+		 and is left to the friction.
+
+		 The velocity itself is turned. As a force the turn landed after the sideways friction had read the
+		 old velocity against the new nose and taken the same turn out again, which pushed the walk ahead
+		 of the nose, and the next turn counted that as speed. A soldier knocked to four times his pace
+		 and turning at full TurnRate gained up to a tenth of his speed every frame, ran in a widening
+		 circle and left the map for good. */
 	Coord3D before = *obj->getUnitDirectionVector2D();
 	turnObjAroundLocoPivot(obj, yaw);
-	const Coord3D *after = obj->getUnitDirectionVector2D();
-	Real carry = physics->getMass() * forward;
-	Coord3D force;
-	force.x = carry * (after->x - before.x);
-	force.y = carry * (after->y - before.y);
-	force.z = 0.0f;
-	physics->applyMotiveForce(&force);
+	Coord3D change = PhysicsBehavior::calcTurnedVelocity(*physics->getVelocity(), before, *obj->getUnitDirectionVector2D());
+	change.sub(physics->getVelocity());
+	physics->addVelocityTo(&change);
+	Coord3D stillDriven;
+	stillDriven.zero();
+	physics->applyMotiveForce(&stillDriven);
 	physics->setTurning(yaw > 0.0f ? TURN_POSITIVE : TURN_NEGATIVE);
 }
 
@@ -3202,6 +3208,18 @@ void Locomotor::moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics,
 		Vector3 accelVec = thrustDir * maxAccel - curVel * damping;
 		//DEBUG_LOG(("accel %f (max %f) vel %f (max %f) damping %f\n",accelVec.Length(),maxAccel,curVel.Length(),maxForwardSpeed,damping));
 
+		// A rocket turns without losing speed. The damping that caps its top speed pulled against the
+		// whole velocity while the thrust pointed off it, so every turn braked it: a Rocket Buggy's rocket
+		// diving onto a target 60 away came down from 12 to 8.8 a frame and hit slower than a far one.
+		Real curSpeed = curVel.Length();
+		if (obj->isKindOf(KINDOF_PROJECTILE) && forwardSpeedDelta >= 0.0f && curSpeed > 0.0f)
+		{
+			Vector3 velDir = curVel / curSpeed;
+			Real alongVel = Vector3::Dot_Product(accelVec, velDir);
+			if (alongVel < 0.0f)
+				accelVec -= velDir * alongVel;
+		}
+
 		Real mass = physics->getMass();
 
 		Coord3D force;
@@ -3370,7 +3388,12 @@ PhysicsTurningType Locomotor::rotateObjAroundLocoPivot(Object* obj, const Coord3
 		Real dx =goalPos.x - turnPos.x;
 		Real dy = goalPos.y - turnPos.y;
 		// If we are very close to the goal, we twitch due to rounding error.  So just return. jba.
-		if (fabs(dx)<0.1f && fabs(dy)<0.1f) return TURN_NONE; 
+		if (fabs(dx)<0.1f && fabs(dy)<0.1f) {
+			// EA left the angle unwritten here, and a tank picked its speed by whatever was on the stack:
+			// it drove on or braked by where Windows had loaded the exe, and two machines parted
+			if (relAngle) *relAngle = 0.0f;
+			return TURN_NONE;
+		}
 		Real desiredAngle = ATan2(dy, dx);
 		Real amount = stdAngleDiff(desiredAngle, angle);
 		if (relAngle) *relAngle = amount;

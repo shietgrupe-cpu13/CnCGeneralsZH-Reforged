@@ -246,7 +246,7 @@ public:  // enumerations and types
 		HIJACK,
 		SABOTAGE,
 		CAR_BOMB,
-		// the Red Alert sidebar's sell mode, which EA never had: over a building that sells, and over anything else
+		// the removed Red Alert style sidebar's sell mode, kept so the cursor names stay in step: over a building that sells, and over anything else
 		SELL,
 		SELL_INVALID,
 
@@ -288,11 +288,6 @@ public:
 	
 	virtual void draw( void );													///< draw the mouse
 	virtual void setPosition( Int x, Int y );						///< set the mouse position
-	/// Reforged Mobile Classic @port 2026-12-13 The touch layer's position write: the same field
-	/// setPosition writes, and nothing else (no message, no button state).  SDL's mouse extends it
-	/// so its per-frame "ask the pointer where it is" update does not overwrite the finger with an
-	/// idle pointer's position.  MYSOREZ's SDL3Mouse::setTouchCursorPos is the original.
-	virtual void setTouchCursorPos( Int x, Int y ) { setPosition( x, y ); }
 	/// move the real pointer to this pixel of the game's window; FALSE where the platform cannot, or
 	/// the window is not the one in front
 	virtual Bool warpCursor( Int x, Int y ) { return FALSE; }

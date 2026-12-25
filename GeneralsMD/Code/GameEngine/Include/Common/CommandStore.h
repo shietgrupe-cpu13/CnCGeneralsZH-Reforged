@@ -29,6 +29,7 @@
 #define __COMMANDSTORE_H__
 
 #include "Common/AsciiString.h"
+#include "Common/STLTypedefs.h"
 #include "Common/SubsystemInterface.h"
 
 class CommandButton;
@@ -49,7 +50,7 @@ public:
 	CommandStore( void );
 	virtual ~CommandStore( void );
 
-	void init( void );					///< load CommandButton.ini, CommandSet.ini and CommandSetReforged.ini
+	void init( void );					///< load CommandButton.ini, CommandSet.ini, the mods' copies and CommandSetReforged.ini
 	void reset( void );					///< remove the map's overrides
 	void update( void ) { }
 
@@ -62,9 +63,6 @@ public:
 	const CommandButton *getCommandButtons( void ) { return m_commandButtons; }
 	CommandButton *friend_getCommandButtons( void ) { return m_commandButtons; }	///< for ControlBar::postProcessCommands' image cache
 	CommandSet *friend_getCommandSets( void ) { return m_commandSets; }				///< for ControlBar::initWindows' count of slots
-	// Reforged Mobile Classic @port 13/12/2026 a button built in code rather than parsed from INI:
-	// the classic bar's touch order buttons (ControlBar::initTouchModeButtons)
-	CommandButton *friend_newCommandButton( const AsciiString& name ) { return newCommandButton( name ); }
 
 	static void parseCommandButtonDefinition( INI *ini );
 	static void parseCommandSetDefinition( INI *ini );
@@ -78,6 +76,14 @@ private:
 
 	CommandButton *m_commandButtons;		///< every button defined
 	CommandSet *m_commandSets;					///< every set defined
+
+	/* Every set in the list by name (the parser never lists a name twice).  The AI asks for a factory's set
+		 every time it looks for where to build a unit: a walk of some thousand names with strcmp was 7% of a 32
+		 Insane match's tick.  Written only where the list changes, at load and reset, so the logic thread and
+		 the control bar only ever read it. */
+	typedef std::hash_map< AsciiString, CommandSet *, rts::hash<AsciiString>, rts::equal_to<AsciiString> > CommandSetIndex;
+	CommandSetIndex m_commandSetIndex;
+	void rebuildCommandSetIndex( void );
 
 };
 

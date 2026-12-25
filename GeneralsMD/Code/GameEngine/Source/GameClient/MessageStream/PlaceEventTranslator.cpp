@@ -39,12 +39,10 @@
 
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/PlaceEventTranslator.h"
-#include "GameClient/TouchControls.h"
 
 #include "GameClient/DirectStrikeHud.h"
 #include "GameClient/DirectStrikeEndScreen.h"
@@ -78,18 +76,6 @@ static Bool getPlacementDrag( ICoord2D *start, ICoord2D *end )
 	ICoord2D mouse = TheMouse->getMouseStatus()->pos;
 
 	TheInGameUI->getPlacementPoints( start, NULL );
-
-	//
-	// Under the touch controls the press is the crosshair's own (TouchControls placeAtCrosshair) and the
-	// mouse is the finger on YERLEŞTİR, far off in the corner: read as a drag, it turned every structure
-	// to face that corner and threw away the heading the player had turned the ghost to.  The touch
-	// controls turn the ghost themselves (setPlacementAngle), so there is never a drag here.
-	//
-	if( TouchControls_enabled() )
-	{
-		*end = *start;
-		return FALSE;
-	}
 
 	Int x = mouse.x - start->x;
 	Int y = mouse.y - start->y;
@@ -551,12 +537,6 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 							placeMsg->appendLocationArgument( worldEnd );
 
 						}  // end if
-
-						// a structure put on the cursor from the sidebar with a builder chip picked goes to
-						// that builder, selected or not (the logic checks it is the player's and can)
-						const ObjectID namedBuilder = Sidebar_placementBuilder();
-						if( namedBuilder != INVALID_ID )
-							placeMsg->appendObjectIDArgument( namedBuilder );
 
 						//
 						// The order is on its way; the structure will not be on the ground for another

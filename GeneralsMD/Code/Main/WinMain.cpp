@@ -35,6 +35,7 @@
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #define WIN32_LEAN_AND_MEAN  // only bare bones windows stuff wanted
 #include <windows.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <crtdbg.h>
 #include <eh.h>
@@ -1159,6 +1160,15 @@ static LONG WINAPI dumpUnhandledException( EXCEPTION_POINTERS *e_info )
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
+/** A throw nothing catches on a thread of its own, and a std::thread destroyed while it runs, end in
+	abort(), which leaves with 0xC0000409 past the filter above: 26 reports held no cause for it.  abort
+	raises this signal first, on the thread that failed, so the stack in the report is that thread's. */
+static void reportAbort( int /*signal*/ )
+{
+	DEBUG_LOG(("abort() on thread %d\n", GetCurrentThreadId()));
+	ReleaseCrash( "The program aborted: an exception nothing caught" );
+}
+
 /// WWRELEASE_SAY's lines from the WWVegas libraries, into the game's own log.
 static void WWDebug_ToDebugLog( DebugType /*type*/, const char *message )
 {
@@ -1467,6 +1477,9 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 		_set_se_translator( DumpExceptionInfo ); // Hook that allows stack trace.
 		SetUnhandledExceptionFilter( dumpUnhandledException ); // ...on every other thread too.
+		signal( SIGABRT, reportAbort );
+		InstallFaultRecorder();
+		ReserveCrashStack();
 		//
 		// there is something about checkin in and out the .dsp and .dsw files 
 		// that blows the working directory information away on each of the 
@@ -1515,9 +1528,10 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		** does nothing and logs nothing: an unattended run reaches this easily, since every one of
 		** them is driven entirely from the command line.  A -scenario at position 31 of 35 was
 		** simply gone, and the only clue was that the log's own echo of the arguments ended in the
-		** middle.  128 is past anything the scripts here build, and hitting it now says so.
+		** middle.  Hitting the limit now says so.  128 held until a 27-seat match of nine armies from
+		** eight mods asked for 141: three words a seat for its faction and two a mod.
 		*/
-		const int MAXIMUM_ARGUMENTS = 128;
+		const int MAXIMUM_ARGUMENTS = 512;
 		int argc = 1;
 		char * argv[MAXIMUM_ARGUMENTS];
 		argv[0] = NULL;
@@ -1742,6 +1756,14 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		// close the log
 		shutdownMemoryManager();
 		DEBUG_SHUTDOWN();
+
+		// Under -nodevice, W3DDisplay::init returned early before bringing up D3D/WW3D subsystems,
+		// so CRT static destructors can deadlock after DEBUG_SHUTDOWN(). Leave cleanly here.
+		for (int i = 1; i < argc; ++i)
+		{
+			if (argv[i] && _stricmp(argv[i], "-nodevice") == 0)
+				ExitProcess(0);
+		}
 
 		// BGC - shut down COM
 	//	OleUninitialize();

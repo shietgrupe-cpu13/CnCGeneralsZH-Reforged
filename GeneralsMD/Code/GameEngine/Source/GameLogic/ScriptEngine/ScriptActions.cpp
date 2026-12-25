@@ -41,6 +41,7 @@
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "Common/INI.h"
 #include "Common/LogicThread.h"
 #include "Common/MapObject.h"							// For MAP_XY_FACTOR
 #include "Common/PartitionSolver.h"
@@ -73,6 +74,7 @@
 #include "GameClient/Snow.h"
 
 #include "GameLogic/AI.h"
+#include "GameLogic/AIPlayer.h"
 #include "GameLogic/AISkirmishPlayer.h"
 #include "GameLogic/ApocalypseDirector.h"
 #include "GameLogic/AodDirector.h"
@@ -508,9 +510,7 @@ void ScriptActions::doMoveToWaypoint(const AsciiString& team, const AsciiString&
 		theTeam->getTeamAsAIGroup(theGroup);
 		Waypoint *way = TheTerrainLogic->getWaypointByName(waypoint);
 		if (way) {
-			Coord3D destination = *way->getLocation();
-			//DEBUG_LOG(("Moving team to waypoint %f, %f, %f\n", destination.x, destination.y, destination.z));
- 			theGroup->groupMoveToPosition( &destination, false, CMD_FROM_SCRIPT );
+			theGroup->groupMoveToWaypoint( way );
 		}
 	}
 }
@@ -539,6 +539,7 @@ void ScriptActions::doNamedMoveToWaypoint(const AsciiString& unit, const AsciiSt
 		theObj->leaveGroup();
 		aiUpdate->chooseLocomotorSet( LOCOMOTORSET_NORMAL );
 		aiUpdate->aiMoveToPosition( &destination, CMD_FROM_SCRIPT );
+		aiUpdate->headForScriptWaypoint( way );
 
 	}
 }
@@ -598,6 +599,7 @@ void ScriptActions::doCreateReinforcements(const AsciiString& team, const AsciiS
 		return;
 	}
 
+	const Waypoint *destinationWay = way;
 	destination = *way->getLocation();
 	if (!theTeamProto) {
 		DEBUG_LOG(("***WARNING - Team %s not found.\n", team.str()));
@@ -856,6 +858,7 @@ void ScriptActions::doCreateReinforcements(const AsciiString& team, const AsciiS
 						{
 							ai->chooseLocomotorSet( LOCOMOTORSET_NORMAL );
 							ai->aiMoveToPosition(&destination, CMD_FROM_SCRIPT);
+							ai->headForScriptWaypoint( destinationWay );
 						}
 					}
 				}
@@ -872,7 +875,7 @@ void ScriptActions::doCreateReinforcements(const AsciiString& team, const AsciiS
 					return;
 				}
 				theTeam->getTeamAsAIGroup(theGroup);
-				theGroup->groupMoveToPosition( &destination, false, CMD_FROM_SCRIPT );
+				theGroup->groupMoveToWaypoint( destinationWay );
 			}
 		}
 	}
@@ -884,6 +887,8 @@ void ScriptActions::doCreateReinforcements(const AsciiString& team, const AsciiS
 void ScriptActions::doMoveCameraTo(const AsciiString& waypoint, Real sec, Real cameraStutterSec, Real easeIn, Real easeOut)
 {
 	noteView( TheTerrainLogic->getWaypointByName( waypoint ) != NULL, LogicThread::VIEW_MOVES );
+	if( TheScriptEngine && TheTerrainLogic->getWaypointByName( waypoint ) != NULL )
+		TheScriptEngine->noteCoopCameraMove( sec );
 	VIEW_AFTER_TICK( [=]() { doMoveCameraTo( waypoint, sec, cameraStutterSec, easeIn, easeOut ); } );
 	for (Waypoint *way = TheTerrainLogic->getFirstWaypoint(); way; way = way->getNext()) {
 		if (way->getName() == waypoint) {
@@ -1064,6 +1069,8 @@ void ScriptActions::doRotateCameraTowardWaypoint(const AsciiString& waypointName
 void ScriptActions::doMoveCameraAlongWaypointPath(const AsciiString& waypoint, Real sec, Real cameraStutterSec, Real easeIn, Real easeOut)
 {
 	noteView( TheTerrainLogic->getWaypointByName( waypoint ) != NULL, LogicThread::VIEW_MOVES );
+	if( TheScriptEngine && TheTerrainLogic->getWaypointByName( waypoint ) != NULL )
+		TheScriptEngine->noteCoopCameraMove( sec );
 	VIEW_AFTER_TICK( [=]() { doMoveCameraAlongWaypointPath( waypoint, sec, cameraStutterSec, easeIn, easeOut ); } );
 	for (Waypoint *way = TheTerrainLogic->getFirstWaypoint(); way; way = way->getNext()) {
 		if (way->getName() == waypoint) {
@@ -1846,6 +1853,9 @@ void ScriptActions::doTeamFollowSkirmishApproachPath(const AsciiString& teamName
 	}
 	if (asTeam)
 	{
+		// the fork's AI flies the team's helicopters later at their own pace, timed to the walkers
+		if (theTeam->getControllingPlayer())
+			theTeam->getControllingPlayer()->holdWaveAircraft(theGroup, way);
 		theGroup->groupFollowWaypointPathAsTeam(way, CMD_FROM_SCRIPT);
 	}	else {
 		theGroup->groupFollowWaypointPath(way, CMD_FROM_SCRIPT);
@@ -3476,7 +3486,14 @@ void ScriptActions::doMusicTrackChange(const AsciiString& newTrackName, Bool fad
 		TheAudio->removeAudioEvent(AHSV_StopTheMusic);
 	}
 
-	AudioEventRTS event(newTrackName);
+	// The scripts a human runs are retail's and name retail's tracks; on a mod's faction he hears that
+	// mod's track of the name.  Only this machine's music player reads the answer.
+	const PlayerTemplate *localFaction = ThePlayerList->getLocalPlayer()->getPlayerTemplate();
+	const AsciiString track = localFaction != NULL && localFaction->getModIndex() >= 0
+		? TheModNamespace.modName(localFaction->getModIndex(), MODNAME_AUDIOEVENT, newTrackName) : newTrackName;
+	DEBUG_LOG(("MUSIC track %s\n", track.str()));
+
+	AudioEventRTS event(track);
 	event.setShouldFade(fadein);
 	event.setPlayerIndex(ThePlayerList->getLocalPlayer()->getPlayerIndex());
 	TheAudio->addAudioEvent(&event);
@@ -4406,6 +4423,8 @@ void ScriptActions::doSkirmishFireSpecialPowerAtMostCost( const AsciiString &pla
 
 					if( locationFound && location.lengthSqr() > 0.0f )
 					{
+						if( pPlayer->getAIPlayer() )
+							pPlayer->getAIPlayer()->noteSuperweaponAim( &location );
 						mod->doSpecialPowerAtLocation( &location, INVALID_ANGLE, COMMAND_FIRED_BY_SCRIPT );
 					}
 					break;

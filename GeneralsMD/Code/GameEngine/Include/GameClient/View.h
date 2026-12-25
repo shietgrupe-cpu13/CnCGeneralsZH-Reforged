@@ -40,6 +40,7 @@
 #include "Common/Snapshot.h"
 #include "Lib/BaseType.h"
 #include "WW3D2/coltype.h"			///< we don't generally do this, but we need the W3D collision types
+#include <cmath>
 
 #define DEFAULT_VIEW_WIDTH 640
 #define DEFAULT_VIEW_HEIGHT 480
@@ -52,6 +53,7 @@ class ViewLocation;
 class Thing;
 class Waypoint;
 class LookAtTranslator;
+struct RememberedStructure;
 enum FilterModes : Int;			// CommandXlat.h; named in the virtuals below before any definition is seen
 enum FilterTypes : Int;
 
@@ -129,6 +131,9 @@ public:
 	/// pick drawable given the screen pixel coords.  If force attack, picks bridges as well.
 	virtual Drawable *pickDrawable( const ICoord2D *screen, Bool forceAttack, PickType pickType ) = 0;
 
+	/// the building whose picture in the fog is under these pixel coords (FogOrder.h); FALSE for none
+	virtual Bool pickRememberedStructure( const ICoord2D *screen, RememberedStructure *remembered ) { return FALSE; }
+
 	/// all drawables in the 2D screen region will call the 'callback'
 	virtual Int iterateDrawablesInRegion( IRegion2D *screenRegion,
 																				Bool (*callback)( Drawable *draw, void *userData ),
@@ -152,12 +157,6 @@ public:
 	virtual void lookAt( const Coord3D *o );														///< Center the view on the given coordinate
 	virtual void initHeightForMap( void ) {};														///<  Init the camera height for the map at the current position.
 	virtual void scrollBy( Coord2D *delta );														///< Shift the view by the given delta
-	// Reforged Mobile Classic @port 2026-12-13 The touch gesture layer drives the camera through
-	// the same entry points the mouse and keyboard already use.  These are thin wrappers over the
-	// virtuals above, so a view that overrides them (W3DView overrides scrollBy, setHeightAboveGround
-	// and setAngle) answers exactly as it does for the mouse.  The MYSOREZ port gates its user*
-	// calls on a user-control lock; this engine has no such lock, so the delegation is direct.
-	virtual void userScrollBy( Coord2D *delta ) { scrollBy( delta ); }
 
 	virtual void moveCameraTo(const Coord3D *o, Int frames, Int shutter, Bool orient, Real easeIn, Real easeOut) { lookAt( o ); }
 	virtual void moveCameraAlongWaypointPath(Waypoint *way, Int frames, Int shutter, Bool orient, Real easeIn, Real easeOut) { }
@@ -204,18 +203,11 @@ public:
 	virtual Real getPitch( void ) { return m_pitchAngle; }							///< Return current camera pitch
 	virtual void setAngleAndPitchToDefault( void );											///< Set the view angle back to default 
 	virtual void getPosition(Coord3D *pos)	{ *pos=m_pos;}							///< Returns position camera is looking at (z will be zero)
-	/// Reforged Mobile Classic @port 2026-12-13 A public way to move the look point, for touch
-	/// panning: setPosition itself is protected, and W3DView's recalc is done by forceRedraw().
-	virtual void userSetPosition( const Coord3D *pos ) { setPosition( pos ); }
 
 	virtual const Coord3D& get3DCameraPosition() const = 0;							///< Returns the actual camera position
 
 	virtual Real getZoom() { return m_zoom; }
 	virtual void setZoom(Real z) { m_zoom = z; }
-	/// Reforged Mobile Classic @port 2026-12-13 Zoom by a delta in height-above-ground units, the
-	/// unit the pinch is calibrated in.  Delegates to setHeightAboveGround so W3DView's clamp,
-	/// scripted-camera stop and recalculation all still happen; setZoom alone would bypass them.
-	virtual void userZoom( Real heightDelta ) { setHeightAboveGround( getHeightAboveGround() + heightDelta ); }
 	virtual Real getHeightAboveGround() { return m_heightAboveGround; }
 	virtual void setHeightAboveGround(Real z) { m_heightAboveGround = z; }
 	virtual void zoomIn( Real steps = 1.0f );														///< Zoom in, closer to the ground, limit to min
@@ -240,6 +232,9 @@ public:
 
   Bool worldToScreen( const Coord3D *w, ICoord2D *s ) { return worldToScreenTriReturn( w, s ) == WTS_INSIDE_FRUSTUM; }	///< Transform world coordinate "w" into screen coordinate "s"
   virtual WorldToScreenReturn worldToScreenTriReturn(const Coord3D *w, ICoord2D *s ) = 0; ///< Like worldToScreen(), but with a more informative return value
+	/** Where a world point stands on the screen, unrounded, and how many pixels a world unit square to the
+		* camera spans there.  FALSE for a point the camera cannot see past its clip planes. */
+	virtual Bool worldToScreenScaled( const Coord3D &world, Coord2D *pixel, Real *pixelsPerUnit ) = 0;
 	virtual void screenToWorld( const ICoord2D *s, Coord3D *w ) = 0;										///< Transform screen coordinate "s" into world coordinate "w"
 	/// Transform a screen coord to a point on the 3D terrain.  FALSE when the ray reaches no ground,
 	/// which happens whenever the pixel is above the horizon; world is still filled in, with the
@@ -319,7 +314,8 @@ protected:
 	virtual void xfer( Xfer *xfer );
 	virtual void loadPostProcess( void ) { }
 
-	void setPosition( const Coord3D *pos ) { m_pos = *pos; }					
+	/// a place that is no number is not a place to look at: the view keeps the one it has
+	void setPosition( const Coord3D *pos ) { if( std::isfinite( pos->x ) && std::isfinite( pos->y ) && std::isfinite( pos->z ) ) m_pos = *pos; }
 	const Coord3D *getPosition( void ) const { return &m_pos; }					
 
 	virtual View *prependViewToList( View *list );							///< Prepend this view to the given list, return the new list

@@ -69,6 +69,9 @@
 
 static const Real LIVE_STEP = PATHFIND_CELL_SIZE_F * 0.25f;		///< a standing defence's grid
 static const Real GHOST_STEP = PATHFIND_CELL_SIZE_F * 0.5f;		///< the placement cursor's, worked out as it moves
+/// grid points a side before the step widens, a reach of 1000 at LIVE_STEP; the widest map there is
+/// (1600 cells) then steps 20, still under the 26 at which SMOOTH_MARGIN would eat all of DISTANCE_LIMIT
+static const Real GRID_SIDE_LIMIT = 800.0f;
 static const Real DISTANCE_LIMIT = 16.0f;											///< the field is clamped to this either side
 static const UnsignedInt FOG_REFRESH_FRAMES = LOGICFRAMES_PER_SECOND / 4;	///< client frames between two looks at the fog, a quarter second
 static const UnsignedInt FORGET_FRAMES = 5 * LOGICFRAMES_PER_SECOND;			///< a field not wanted for five seconds is dropped
@@ -412,13 +415,26 @@ struct ReachEntry
 
 static UnsignedInt theVersion = 0;
 
+void ReachOverlay_layGrid( ReachOverlayField &field, Real x, Real y, Real bound, Real step, const Region3D &map )
+{
+	const Real west = max( map.lo.x, min( x - bound, map.hi.x ) );
+	const Real east = max( map.lo.x, min( x + bound, map.hi.x ) );
+	const Real south = max( map.lo.y, min( y - bound, map.hi.y ) );
+	const Real north = max( map.lo.y, min( y + bound, map.hi.y ) );
+	step = max( step, max( east - west, north - south ) / GRID_SIDE_LIMIT );
+
+	field.step = step;
+	field.originX = floorf( west / step ) * step - step;
+	field.originY = floorf( south / step ) * step - step;
+	field.width = (Int)ceilf( ( east - field.originX ) / step ) + 2;
+	field.height = (Int)ceilf( ( north - field.originY ) / step ) + 2;
+}
+
 static void layGrid( ReachOverlayField &field, const ReachShooter &s, Real step )
 {
-	field.step = step;
-	field.originX = floorf( ( s.center.x - s.reachBound ) / step ) * step - step;
-	field.originY = floorf( ( s.center.y - s.reachBound ) / step ) * step - step;
-	field.width = (Int)ceilf( ( s.center.x + s.reachBound - field.originX ) / step ) + 2;
-	field.height = (Int)ceilf( ( s.center.y + s.reachBound - field.originY ) / step ) + 2;
+	Region3D map;
+	TheTerrainLogic->getMaximumPathfindExtent( &map );
+	ReachOverlay_layGrid( field, s.center.x, s.center.y, s.reachBound, step, map );
 	field.distanceLimit = DISTANCE_LIMIT;
 	field.color = clientPlayerColor( s.owner );
 	field.opacity = 1.0f;
@@ -764,6 +780,18 @@ static UnsignedInt mixReal( UnsignedInt hash, Real value )
 	return mix( hash, bits );
 }
 
+/// a walk of every object on the map, so only for a frame that shows a standing defence's reach
+static void markStructures( void )
+{
+	for( const Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->isEffectivelyDead() )
+			continue;
+		StructureMark mark = { obj->getID(), obj->getPosition()->x, obj->getPosition()->y };
+		theStructures.push_back( mark );
+	}
+}
+
 /// what the grid depends on: the defence and its guns, and every structure standing near it
 static UnsignedInt shooterSignature( const ReachShooter &s )
 {
@@ -836,13 +864,6 @@ void ReachOverlay_update( void )
 	const UnsignedInt now = TheGameClient ? TheGameClient->getFrame() : 0;
 
 	theStructures.clear();
-	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
-	{
-		if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->isEffectivelyDead() )
-			continue;
-		StructureMark mark = { obj->getID(), obj->getPosition()->x, obj->getPosition()->y };
-		theStructures.push_back( mark );
-	}
 
 	// which defences are wanted: the selected ones, or while a building is on the cursor none but
 	// that one; every defence at once buries the ground in colour
@@ -871,10 +892,10 @@ void ReachOverlay_update( void )
 	{
 		// The new spot's grid is worked out beside the shown one inside the frame budget, as a selected
 		// defence's is, and they swap once it is whole.  Worked out in one go it cost 2 to 3 ms here
-		// every time the ghost moved half a step, which a touch crosshair carried by the camera does
-		// every frame, and a phone ten times slower lagged for as long as a defence was on the cursor.
+		// every time the ghost moved half a step.
+		const Real moveStep = 0.5f * GHOST_STEP;
 		const Bool moved = pending != theGhostTemplate || !theGhost.built
-			|| sqr( ghost.center.x - theGhostAt.x ) + sqr( ghost.center.y - theGhostAt.y ) > sqr( 0.5f * GHOST_STEP );
+			|| sqr( ghost.center.x - theGhostAt.x ) + sqr( ghost.center.y - theGhostAt.y ) > sqr( moveStep );
 		if( moved && ( !theGhostTrace.tracing || theGhostTraceShooter.tmpl != pending ) )
 		{
 			theGhostTraceShooter = ghost;
@@ -910,6 +931,8 @@ void ReachOverlay_update( void )
 		ReachShooter s;
 		if( !liveShooter( wanted[ k ], s ) )
 			continue;
+		if( theStructures.empty() )
+			markStructures();		// the defence itself is one, so once a frame
 
 		ReachEntry &entry = theEntries[ s.obj->getID() ];
 		entry.lastWanted = now;

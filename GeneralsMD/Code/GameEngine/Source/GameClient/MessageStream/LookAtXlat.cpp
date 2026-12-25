@@ -54,8 +54,6 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/ObserverCamera.h"
-#include "GameClient/TouchControls.h"
-#include "GameClient/TouchUI.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/GameLogic.h"
 
@@ -330,13 +328,7 @@ void LookAtTranslator::scrollView( void )
 		TheInGameUI->setScrollAmount(offset);
 	}
 	else	//not scrolling so reset amount
-	{
-		// the touch stick (TouchControls.h): pushed to the rim it pans at the scroll keys' speed
-		const Coord2D stick = TouchControls_stick();
-		offset.x = TheGlobalData->m_horizontalScrollSpeedFactor * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor * stick.x;
-		offset.y = TheGlobalData->m_verticalScrollSpeedFactor * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor * stick.y;
 		TheInGameUI->setScrollAmount(offset);
-	}
 
 	// The view turns this into the same number of world units at any height, so a pan crossed
 	// the screen ten times faster right down on the ground than from the farthest zoom, and
@@ -607,8 +599,7 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			// The Classic mouse honours the box too: it is every player's mouse since the launcher
 			// stopped passing -mouse, and a borderless window has no desktop around it to scroll from.
 			const Bool edgeScrollAllowed = (!TheGlobalData->m_windowed || TheGlobalData->m_edgeScrollInWindowedMode)
-																			&& TheMouse->isCursorInWindow() && !TheObserverCamera.isDriving()
-																			&& !TouchUI_enabled();	// a finger lifted at the edge leaves the pointer there, in either touch layout
+																			&& TheMouse->isCursorInWindow() && !TheObserverCamera.isDriving();
 
 			if (m_isScrolling)
 			{
@@ -679,13 +670,6 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 			// Notches, and a touchpad sends fractions of one.
 			Real spin = msg->getArgument( 1 )->real;
-
-			// Reforged Mobile Classic @port 14/12/2026 Not in the menus: a swipe there scrolls
-			// the menu (the classic touch model replays it as wheel notches over the window
-			// under the finger), and a notch the menu did not take must not zoom the shellmap
-			// behind it.  Same rule as the side buttons below.
-			if (TheShell->isShellActive() || !TheInGameUI->getInputEnabled())
-				break;
 
 			//
 			// Ctrl+wheel turns the structure on the cursor by 45 degrees a notch instead of zooming.

@@ -876,6 +876,9 @@ public:
 	// How many times Create_Device asks again, 250 ms apart, after GetDeviceCaps NOTAVAILABLE or
 	// CreateDevice DEVICELOST; 12 (3 s) until changed.
 	static void				Set_Device_Retries(int retries);
+	// How long Create_Device has waited behind a locked screen so far, which no retry and no limit on
+	// the tries counts.
+	static unsigned			Get_Hidden_Wait_Ms(void);
 	// Makes adapter dev the one the next Set_Render_Device(-1, ...) creates on.  Set_Render_Device(0)
 	// means "the preferred adapter" and cannot pick adapter 0 again once another one is current.
 	static void				Select_Render_Device(int dev);
@@ -1220,6 +1223,11 @@ WWINLINE void DX8Wrapper::_Set_DX8_Transform(D3DTRANSFORMSTATETYPE transform,con
 WWINLINE void DX8Wrapper::_Get_DX8_Transform(D3DTRANSFORMSTATETYPE transform, Matrix4x4& m)
 {
 	DX8CALL(GetTransform(transform,(D3DMATRIX*)&m));
+	// The trees, the grass and the classic water build their matrix from this on the CPU, so the
+	// camera jitter a temporal upscaler asks for reaches them here and not through the mirror.
+	if (transform==D3DTS_PROJECTION) {
+		Direct3D11_Jitter_Projection((float*)&m);
+	}
 }
 
 // ----------------------------------------------------------------------------

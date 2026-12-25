@@ -44,7 +44,6 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/Gadget.h"
-#include "GameClient/TouchTrace.h"
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/GUICallbacks.h"
@@ -482,17 +481,6 @@ WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 			if( radarPixelToWorld( &mouse, &world ) )
 			{
 
-				// a signal armed off the command bar goes down on the map spot a left press is over,
-				// and a right press takes it back
-				if( TheInGameUI->isSignalArmed() )
-				{
-					if( msg == GWM_LEFT_DOWN )
-						TheInGameUI->placeArmedSignal( world );
-					else
-						TheInGameUI->disarmSignal();
-					break;
-				}
-
 				// No drawables, or a press of the look button, is a look at, and leaves an armed key armed
 				// the way a pan of the main view does.  The other button with drawables is an order.
 
@@ -598,9 +586,6 @@ WindowMsgHandledType ControlBarSystem( GameWindow *window, UnsignedInt msg,
 		case GBM_SELECTED_RIGHT:
 		{
 			GameWindow *control = (GameWindow *)mData1;
-			// Reforged Mobile Classic @port 14/12/2026 The command stage: the callback got the
-			// button's selected message (the window id says which command).
-			touchTrace( "cb", touchPtr( control ), (Int)control->winGetWindowId(), (Int)msg );
 			static NameKeyType beaconPlacementButtonID = NAMEKEY("ControlBar.wnd:ButtonPlaceBeacon");
 			static NameKeyType beaconDeleteButtonID = NAMEKEY("ControlBar.wnd:ButtonDeleteBeacon");
 			static NameKeyType beaconClearTextButtonID = NAMEKEY("ControlBar.wnd:ButtonClearBeaconText");
@@ -764,8 +749,7 @@ void ShowControlBar( Bool immediate )
 			TheControlBar->switchControlBarStage(CONTROL_BAR_STAGE_DEFAULT);
 			// full height: the three panels are drawn over the world, they do not crop it (see InGameUI::init)
 			TheTacticalView->setHeight((Int)(TheDisplay->getHeight()));
-			// the sidebar does not slide: its panels draw from HudLayoutRects and would stand while the windows moved
-			if (TheControlBar->m_animateWindowManager && !immediate && !TheControlBar->isSidebarLayout())
+			if (TheControlBar->m_animateWindowManager && !immediate)
 			{
 				TheControlBar->m_animateWindowManager->reset();
 				//TheControlBar->m_animateWindowManager->registerGameWindow(window, WIN_ANIMATION_SLIDE_BOTTOM_TIMED, TRUE, 1000, 0);
@@ -805,7 +789,7 @@ void HideControlBar( Bool immediate )
 #else
 				TheTacticalView->setHeight(TheDisplay->getHeight());
 #endif
-			if (immediate || (TheControlBar && TheControlBar->isSidebarLayout()))
+			if (immediate)
 			{
 				window->winHide(TRUE);
 				if(TheControlBar)
@@ -850,7 +834,7 @@ void ToggleControlBar( Bool immediate )
 				TheTacticalView->setHeight((Int)(TheDisplay->getHeight()));
 				window->winHide(!window->winIsHidden());
 				TheControlBar->switchControlBarStage(CONTROL_BAR_STAGE_DEFAULT);
-				if (TheControlBar->m_animateWindowManager && !immediate && !TheControlBar->isSidebarLayout())
+				if (TheControlBar->m_animateWindowManager && !immediate)
 				{
 					TheControlBar->m_animateWindowManager->reset();
 					//TheControlBar->m_animateWindowManager->registerGameWindow(window, WIN_ANIMATION_SLIDE_BOTTOM_TIMED, FALSE, 500, 0);

@@ -25,7 +25,6 @@
 #include "Common/FileSystem.h"
 #include "GameClient/Display.h"
 #include "GameClient/GameClient.h"
-#include "GameClient/TouchUI.h"
 #include "SdlDevice/GameClient/AniCursor.h"
 #include "SdlDevice/GameClient/SdlInput.h"
 #include "SdlDevice/GameClient/SdlMouse.h"
@@ -236,14 +235,6 @@ void SdlMouse::update( void )
 	Mouse::update();
 }
 
-// Reforged Mobile Classic @port 2026-12-13 See Mouse::setTouchCursorPos and SdlMouse.h.
-void SdlMouse::setTouchCursorPos( Int x, Int y )
-{
-	m_currMouse.pos.x = x;
-	m_currMouse.pos.y = y;
-	m_positionReported = TRUE;	// the finger is the latest report; update() must not re-ask the idle pointer
-}
-
 void SdlMouse::addEvent( EventKind kind, Int x, Int y, Button button, Int clicks, Int wheelDelta, UnsignedInt timeMs )
 {
 	// a full ring drops the event, as Win32Mouse's does
@@ -324,8 +315,7 @@ void SdlMouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
 
 void SdlMouse::setVisibility( Bool visible )
 {
-	// a touch screen has no pointer to show, in the menus or a match (kanban #1147)
-	Mouse::setVisibility( visible && !TouchUI_enabled() );
+	Mouse::setVisibility( visible );
 	SdlMouse::setCursor( getMouseCursor() );
 }
 

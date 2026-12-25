@@ -49,7 +49,6 @@
 #include "GameLogic/Module/OverchargeBehavior.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
-#include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/TransportContain.h"
 #include "GameLogic/Module/MobNexusContain.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
@@ -71,8 +70,6 @@
 #include "GameClient/ControlBarKeyGrid.h"
 #include "GameClient/GameText.h"
 #include "GameClient/Display.h"
-
-extern void SidebarCard_setQueueProgress( Real progress );	// ControlBarSidebarLayout.cpp
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -484,141 +481,6 @@ Object *ControlBar_foreignBuilder( const GameWindow *win )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** Reforged Mobile Classic @port 13/12/2026 Can this object be given a force-attack order at all?
-
-	Not Object::isAbleToAttack() on its own: that answers "is anything stopping it from
-	attacking right now" and is TRUE for an object with no weapon whatsoever, which would put
-	the button on a dozer.  A real weapon is required -- on the object, or on a passenger its
-	container lets fire out (a garrisoned building, an Overlord bunker, a Humvee with infantry
-	in it).  Game logic relies on isAbleToAttack(), so the UI walks the weapon slots itself. */
-//-------------------------------------------------------------------------------------------------
-static Bool hasForceAttackWeapon( const Object *obj )
-{
-	// Object::hasAnyDamageWeapon() counts DAMAGE_DISARM, which is what a USA dozer clears mines
-	// with; a force-attack button on it would be no attack at all.
-	for( Int slot = PRIMARY_WEAPON; slot < WEAPONSLOT_COUNT; ++slot )
-	{
-		const Weapon *weapon = obj->getWeaponInWeaponSlot( (WeaponSlotType)slot );
-		if( weapon && weapon->isDamageWeapon() && weapon->getDamageType() != DAMAGE_DISARM )
-			return TRUE;
-	}
-	return FALSE;
-}
-
-static Bool canBeOrderedToForceAttack( const Object *obj )
-{
-	if( !obj->isAbleToAttack() )
-		return FALSE;
-	if( hasForceAttackWeapon( obj ) )
-		return TRUE;
-
-	const ContainModuleInterface *contain = obj->getContain();
-	if( contain == NULL || contain->getContainCount() == 0 )
-		return FALSE;
-	const ContainedItemsList *passengers = contain->getContainedItemsList();
-	if( passengers == NULL )
-		return FALSE;
-	for( ContainedItemsList::const_iterator it = passengers->begin(); it != passengers->end(); ++it )
-	{
-		const Object *passenger = *it;
-		if( passenger && hasForceAttackWeapon( passenger ) && contain->isPassengerAllowedToFire( passenger->getID() ) )
-			return TRUE;
-	}
-	return FALSE;
-}
-
-//-------------------------------------------------------------------------------------------------
-/** Reforged Mobile Classic @port 13/12/2026 The touch order buttons the current selection can
-	use, in the order they are laid out: force attack (a weapon), waypoints (something that
-	moves).  Only the local player's own objects count: an order is only ever given to those.
-	Returns how many were written to out. */
-//-------------------------------------------------------------------------------------------------
-Int ControlBar::collectTouchOrderButtons( const CommandButton *out[], Int maxCount ) const
-{
-	if( TheInGameUI == NULL )
-		return 0;
-
-	Bool canAttack = FALSE;
-	Bool canMove = FALSE;
-	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
-	if( selected == NULL )
-		return 0;
-	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
-	{
-		const Drawable *draw = *it;
-		const Object *obj = draw ? draw->getObject() : NULL;
-		if( obj == NULL || !obj->isLocallyControlled() || obj->isKindOf( KINDOF_IGNORED_IN_GUI ) )
-			continue;
-		if( canBeOrderedToForceAttack( obj ) )
-			canAttack = TRUE;
-		if( obj->isMobile() && !obj->isKindOf( KINDOF_STRUCTURE ) )
-			canMove = TRUE;
-	}
-
-	const CommandButton *wanted[ 2 ];
-	wanted[ 0 ] = canAttack ? m_touchForceAttackButton : NULL;
-	wanted[ 1 ] = canMove ? m_touchWaypointButton : NULL;
-
-	Int count = 0;
-	for( Int b = 0; b < (Int)ARRAY_SIZE( wanted ) && count < maxCount; ++b )
-		if( wanted[ b ] != NULL )
-			out[ count++ ] = wanted[ b ];
-	return count;
-}
-
-//-------------------------------------------------------------------------------------------------
-/** Reforged Mobile Classic @port 13/12/2026 Put the touch order buttons (see
-	collectTouchOrderButtons) on the command bar that was just populated.
-
-	commandSet is the set the bar was filled from: the single selection's own, or in a
-	multi-selection the focused type's representative, which is what this fork's multi-select
-	shows (populateMultiSelect), so there is no separate common-command table to consult here.
-
-	A slot is free only if the SET leaves it empty, not merely if its window is hidden right now:
-	a transport's passenger slots are hidden while nobody is inside, and a button parked there
-	would be displaced the moment someone boards.  Free slots are taken from the end of the grid
-	backwards, and nothing already on the bar is ever covered.
-
-	Reforged Mobile Classic @todo the reference port also puts an arrow in the last cell and a
-	second page of orders when they do not all fit (transports, builders).  Not ported yet: with
-	no free slot the buttons simply stay off the bar. */
-//-------------------------------------------------------------------------------------------------
-void ControlBar::addTouchOrderButtons( const CommandSet *commandSet )
-{
-	// an open command tab covers the grid and repopulates it when it closes; the sidebar is the
-	// build list, not the command grid (its own touch handling is separate)
-	if( m_commandTab != COMMAND_TAB_NONE || m_sidebarLayout )
-		return;
-
-	const CommandButton *wanted[ 2 ];
-	const Int count = collectTouchOrderButtons( wanted, ARRAY_SIZE( wanted ) );
-	if( count == 0 )
-		return;
-
-	Int freeSlots[ MAX_COMMANDS_PER_SET ];
-	Int freeCount = 0;
-	for( Int i = MAX_COMMANDS_PER_SET - 1; i >= 0 && freeCount < count; --i )
-	{
-		if( m_commandWindows[ i ] == NULL )
-			continue;
-		if( commandSet != NULL && commandSet->getCommandButton( i ) != NULL )
-			continue;
-		freeSlots[ freeCount++ ] = i;
-	}
-	if( freeCount < count )
-		return;
-
-	for( Int b = 0; b < count; ++b )
-	{
-		GameWindow *win = m_commandWindows[ freeSlots[ b ] ];
-		win->winHide( FALSE );
-		win->winEnable( TRUE );
-		setControlCommand( win, wanted[ b ] );
-	}
-}
-
-
-//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 void ControlBar::populateCommand( Object *obj )
 {
@@ -666,11 +528,6 @@ void ControlBar::populateCommand( Object *obj )
 	{
 		const CommandButton *button = commandSet->getCommandButton( i );
 		slot[ i ] = ( m_commandWindows[ i ] && button && !BitTest( button->getOptions(), SCRIPT_ONLY ) ) ? button : NULL;
-		// the sidebar is the build list: a factory's units and a builder's structures stay off the strip
-		// (its builder chips pick the dozer); the builder's other orders, repair, disarm and the rest, stay
-		if( slot[ i ] != NULL && m_sidebarLayout
-				&& ( slot[ i ]->getCommandType() == GUI_COMMAND_UNIT_BUILD || slot[ i ]->getCommandType() == GUI_COMMAND_DOZER_CONSTRUCT ) )
-			slot[ i ] = NULL;
 	}
 
 	// a builder standing in for an empty selection offers its buildings, not its orders: nobody
@@ -921,10 +778,6 @@ void ControlBar::populateCommand( Object *obj )
 
 	}  // end if
 
-	// Reforged Mobile Classic @port 13/12/2026 the touch order buttons go into the cells the set
-	// left empty, after it has filled the rest
-	addTouchOrderButtons( commandSet );
-
 	//
 	// to avoid a one frame delay where windows may become enabled/disabled, run the update
 	// at once to get it all in the correct state immediately
@@ -1032,12 +885,29 @@ void ControlBar::resetBuildQueueButtons( void )
 //-------------------------------------------------------------------------------------------------
 UnsignedInt getQueueCap( const ProductionUpdateInterface *pu )
 {
-	return MIN( pu->getMaxQueueEntries(), (UnsignedInt)MAX_BUILD_QUEUE_BUTTONS );
+	return pu->getMaxQueueEntries();
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The build queue, EA's: the first MAX_BUILD_QUEUE_BUTTONS entries of the producer's queue
-	* on the queue buttons, each a cancel of its own entry. */
+std::vector< Int > ControlBar_queueRuns( const std::vector< const void * > &kinds )
+{
+	std::vector< Int > runs;
+	for( size_t i = 0; i < kinds.size(); ++i )
+	{
+		if( i > 0 && kinds[ i ] == kinds[ i - 1 ] && runs.back() < MOST_PER_QUEUE_CELL )
+			++runs.back();
+		else
+			runs.push_back( 1 );
+	}
+	return runs;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The build queue in runs: entries in a row of one unit share a queue button, "x8" on its badge,
+	* and a tap takes back that run's newest entry, so the one being built goes last.  A hundred fit
+	* in the queue and nine buttons show it.  Past them the last button stands for the queue's tail,
+	* the last run's cameo with "+N" on its badge for the N entries no other button shows, and a tap
+	* takes the last entry back, so every entry can be seen and refunded with no paging. */
 //-------------------------------------------------------------------------------------------------
 void ControlBar::populateBuildQueue( Object *producer )
 {
@@ -1047,11 +917,25 @@ void ControlBar::populateBuildQueue( Object *producer )
 	resetBuildQueueButtons();
 
 	ProductionUpdateInterface *pu = producer->getProductionUpdateInterface();
-	Int windowIndex = 0;
-	for( const ProductionEntry *production = pu->firstProduction();
-			 production && windowIndex < MAX_BUILD_QUEUE_BUTTONS;
-			 production = pu->nextProduction( production ), windowIndex++ )
+	std::vector< const ProductionEntry * > entries;
+	std::vector< const void * > kinds;
+	for( const ProductionEntry *production = pu->firstProduction(); production; production = pu->nextProduction( production ) )
 	{
+		entries.push_back( production );
+		kinds.push_back( production->getProductionType() == PRODUCTION_UNIT
+			? (const void *)production->getProductionObject() : (const void *)production->getProductionUpgrade() );
+	}
+	const std::vector< Int > runs = ControlBar_queueRuns( kinds );
+
+	const Int cells = MAX_BUILD_QUEUE_BUTTONS;
+	const Int runCount = (Int)runs.size();
+	const Int tailCell = runCount > cells ? cells - 1 : -1;
+	Int runEnd = 0;		// one past the run's last entry
+	for( Int windowIndex = 0; windowIndex < cells && windowIndex < runCount; ++windowIndex )
+	{
+		runEnd += runs[ windowIndex ];
+		const Int shownLast = windowIndex == tailCell ? (Int)entries.size() - 1 : runEnd - 1;
+		const ProductionEntry *production = entries[ shownLast ];
 		GameWindow *control = m_queueData[ windowIndex ].control;
 		control->winEnable( TRUE );
 		control->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
@@ -1061,6 +945,7 @@ void ControlBar::populateBuildQueue( Object *producer )
 			m_queueData[ windowIndex ].type = PRODUCTION_UNIT;
 			m_queueData[ windowIndex ].productionID = production->getProductionID();
 			GadgetButtonSetEnabledImage( control, production->getProductionObject()->getButtonImage() );
+			GadgetButtonSetCaption( control, production->getProductionObject()->getDisplayName() );
 			GadgetButtonDrawOverlayImage( control, calculateVeterancyOverlayForThing( production->getProductionObject() ) );
 		}
 		else
@@ -1069,7 +954,13 @@ void ControlBar::populateBuildQueue( Object *producer )
 			m_queueData[ windowIndex ].type = PRODUCTION_UPGRADE;
 			m_queueData[ windowIndex ].upgradeToResearch = production->getProductionUpgrade();
 			GadgetButtonSetEnabledImage( control, production->getProductionUpgrade()->getButtonImage() );
+			GadgetButtonSetCaption( control, TheGameText->fetch( production->getProductionUpgrade()->getDisplayNameLabel() ) );
 		}
+		// after setControlCommand, which wipes a recycled button's badge
+		if( windowIndex == tailCell )
+			GadgetButtonSetCount( control, -( (Int)entries.size() - 1 - ( runEnd - runs[ windowIndex ] ) ) );	// "+N", the entries no other button shows
+		else
+			GadgetButtonSetRunCount( control, runs[ windowIndex ] );
 	}
 
 	m_displayedQueueCount = pu->getProductionCount();
@@ -1083,30 +974,12 @@ void ControlBar::populateBuildQueue( Object *producer )
 void ControlBar::updateBuildQueue( Object *obj, ProductionUpdateInterface *pu )
 {
 	GameWindow *queue = m_contextParent[ CP_BUILD_QUEUE ];
-	Bool busy = pu && pu->firstProduction() != NULL;
-
-	// the sidebar's tray holds one thing: a production building's queue, while it has one, before its
-	// upgrades (hidden each pass, as the portrait shows them again); a unit's upgrades before its queue
-	if( busy && m_sidebarLayout )
-	{
-		const Bool building = obj != NULL && obj->isKindOf( KINDOF_STRUCTURE );
-		for( Int i = 0; i < MAX_RIGHT_HUD_UPGRADE_CAMEOS; i++ )
-		{
-			GameWindow *upgrade = m_rightHUDUpgradeCameos[ i ];
-			if( upgrade == NULL || upgrade->winIsHidden() )
-				continue;
-			if( building )
-				upgrade->winHide( TRUE );
-			else
-				busy = FALSE;
-		}
-	}
+	const Bool busy = pu && pu->firstProduction() != NULL;
 
 	if( !busy )
 	{
 		if( queue->winIsHidden() == FALSE )
 		{
-			// the portrait back, and under the sidebar the building's upgrades back in the tray
 			queue->winHide( TRUE );
 			setPortraitByObject( obj );
 		}
@@ -1114,10 +987,8 @@ void ControlBar::updateBuildQueue( Object *obj, ProductionUpdateInterface *pu )
 	}
 
 	// the portrait is put back by anything that re-evaluates the selection, so it is taken off
-	// every frame the queue stands in its place, as EA did.  The sidebar's queue stands in the card's
-	// row under the portrait, which stays
-	if( !m_sidebarLayout )
-		setPortraitByObject( NULL );
+	// every frame the queue stands in its place, as EA did
+	setPortraitByObject( NULL );
 	if( queue->winIsHidden() )
 	{
 		queue->winHide( FALSE );
@@ -1126,12 +997,7 @@ void ControlBar::updateBuildQueue( Object *obj, ProductionUpdateInterface *pu )
 	else if( pu->getProductionCount() != m_displayedQueueCount )
 		populateBuildQueue( obj );
 
-	// the sidebar's tray tile shows the head's progress as a bar at its foot (drawn by the card), the
-	// Classic queue its scheme's clock
-	if( m_sidebarLayout )
-		SidebarCard_setQueueProgress( pu->firstProduction()->getPercentComplete() / 100.0f );
-	else
-		GadgetButtonDrawInverseClock( m_queueData[ 0 ].control, pu->firstProduction()->getPercentComplete(), m_buildUpClockColor,
+	GadgetButtonDrawInverseClock( m_queueData[ 0 ].control, pu->firstProduction()->getPercentComplete(), m_buildUpClockColor,
 																	ControlBar_productionSecondsLeft( pu->firstProduction(), obj->getControllingPlayer() ) );
 
 }  // end updateBuildQueue
@@ -2135,25 +2001,6 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			//We can *always* select a unit :)
 			return COMMAND_AVAILABLE;
 		}
-
-		case GUI_COMMAND_FORCE_ATTACK:
-		{
-			// Reforged Mobile Classic @port 13/12/2026 The touch force-attack button is check-like:
-			// COMMAND_ACTIVE keeps it drawn pressed while InGameUI's mode is on, and the mode is
-			// re-read here every frame so the look always follows the flag (the same mechanism
-			// Overcharge uses).
-			if( TheInGameUI && TheInGameUI->isInForceAttackMode() )
-				return COMMAND_ACTIVE;
-			return COMMAND_AVAILABLE;
-		}
-
-		case GUI_COMMAND_WAYPOINTS:
-		{
-			// Reforged Mobile Classic @port 13/12/2026 the same for the touch waypoint button (Alt)
-			if( TheInGameUI && TheInGameUI->isInWaypointMode() )
-				return COMMAND_ACTIVE;
-			return COMMAND_AVAILABLE;
-		}
 	}
 	
 	// all is well with the command
@@ -2304,9 +2151,8 @@ void ControlBar::updateCommandTabButtons( void )
 	const Bool seated = m_controlBarSchemeManager != NULL && m_controlBarSchemeManager->getCommandTabSeats( seatTab, &seatPlate );
 	IRegion2D grid;
 	const Bool haveGrid = getCommandGridRect( &grid );
-	// the sidebar has its own tabs (ControlBarSidebar.h): these hide and close under it, and the
-	// Classic layout has none (drawPainting leaves their socket off the bar too)
-	const Bool shown = playing && !m_sidebarLayout && hudLayoutHasCommandTabs( TheGlobalData->m_hudLayout ) && m_contextParent[ CP_MASTER ] != NULL && !m_contextParent[ CP_MASTER ]->winIsHidden()
+	// the Classic and Key Grid layouts have no tabs (drawPainting leaves their socket off the bar too)
+	const Bool shown = playing && hudLayoutHasCommandTabs( TheGlobalData->m_hudLayout ) && m_contextParent[ CP_MASTER ] != NULL && !m_contextParent[ CP_MASTER ]->winIsHidden()
 		&& !TheInGameUI->isQuitMenuVisible() && ( seated || ( haveGrid && grid.lo.y < (Int)TheDisplay->getHeight() ) );
 
 	GameWindow *parent = m_commandTabParent;
@@ -2977,239 +2823,4 @@ Bool ControlBar::scrollCommandTab( const ICoord2D *mouse, Bool up )
 	return turnCommandTabColumn( up ? -1 : 1 );
 }
 
-//-------------------------------------------------------------------------------------------------
-// The smoke signal keys: three push buttons in a code-made plate window over the radar's top edge,
-// in the seats the scheme's painting has for them.  A press only arms the signal
-// (InGameUI::armSignal); the cross cursor, the click on the ground or the radar that drops it and the
-// right click that disarms are the signal keys' own path already.  Client only: the logic hears of a
-// signal as MSG_PLACE_SIGNAL, as from the keys.
-//-------------------------------------------------------------------------------------------------
-static Int signalParentId( void )
-{
-	static const Int id = (Int)TheNameKeyGenerator->nameToKey( "ControlBar:SignalKeys" );
-	return id;
-}
-
-static WindowMsgHandledType signalKeysSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
-{
-	if( msg != GBM_SELECTED )
-		return GameWinDefaultSystem( window, msg, mData1, mData2 );
-	const Int kind = (Int)(intptr_t)GadgetButtonGetData( (GameWindow *)mData1 ) - 1;
-	if( kind >= 0 && kind < SIGNAL_KIND_COUNT )
-		TheControlBar->pressSignalKey( kind );
-	return MSG_HANDLED;
-}
-
-/// the plate's own picture, filling the keys' window (which is the plate's rect); a top-level ABOVE
-/// window draws after the bar, so it stands on a grown radar's frame (drawGrownRadarFrame)
-static void drawSignalPlate( GameWindow *window, WinInstanceData *instData )
-{
-	ControlBarSchemeManager *schemes = TheControlBar ? TheControlBar->getControlBarSchemeManager() : NULL;
-	const Image *plate = schemes ? schemes->getSignalPlateImage() : NULL;
-	// Key Grid's shelf paints the keys' wells itself
-	if( plate == NULL || TheControlBar->isKeyGridLayout() )
-		return;
-	ICoord2D pos, size;
-	window->winGetScreenPosition( &pos.x, &pos.y );
-	window->winGetSize( &size.x, &size.y );
-	TheDisplay->drawImage( plate, pos.x, pos.y, pos.x + size.x, pos.y + size.y );
-}
-
-/// where the signal keys work: the keys' own gate (CommandXlat's MSG_META_SIGNAL_*)
-static Bool signalsUsable( void )
-{
-	Player *player = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
-	return ( TheGameLogic->isInMultiplayerGame() || TheGameLogic->isInSkirmishGame() ) && !TheGameLogic->isInReplayGame()
-		&& player != NULL && player->isPlayerActive();
-}
-
-//-------------------------------------------------------------------------------------------------
-void ControlBar::pressSignalKey( Int kind )
-{
-	if( kind < 0 || kind >= SIGNAL_KIND_COUNT || !signalsUsable() )
-		return;
-	if( TheInGameUI->getArmedSignal() == (SignalKind)kind )
-	{
-		TheInGameUI->disarmSignal();
-		return;
-	}
-	// the next left click is the signal's: a structure on the cursor and an armed command give it up.
-	// An open command tab stays open; its grid is not on the cursor
-	TheInGameUI->placeBuildAvailable( NULL, NULL );
-	TheInGameUI->setGUICommand( NULL );
-	TheInGameUI->armSignal( (SignalKind)kind );
-}
-
-//-------------------------------------------------------------------------------------------------
-void ControlBar::updateSignalKeys( void )
-{
-	IRegion2D seat[ SIGNAL_KEYS ], plate;
-	const Bool seated = m_controlBarSchemeManager != NULL && m_controlBarSchemeManager->getSignalSeats( seat, &plate );
-	// the seats are painted on the Classic bar's radar plate, which the sidebar does not have; the
-	// Classic layout (HUD_LAYOUT_RETAIL) leaves them off, plate and all.  The keys' own hotkeys still
-	// signal
-	const Bool shown = seated && !m_sidebarLayout && TheGlobalData->m_hudLayout != HUD_LAYOUT_RETAIL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame()
-		&& m_contextParent[ CP_MASTER ] != NULL && !m_contextParent[ CP_MASTER ]->winIsHidden()
-		&& !TheInGameUI->isQuitMenuVisible();
-
-	GameWindow *parent = m_signalParent;
-	if( parent != NULL && TheWindowManager->winGetWindowFromId( NULL, signalParentId() ) != parent )
-		parent = m_signalParent = NULL;
-	m_signalPlateShown = FALSE;
-	if( !shown )
-	{
-		if( parent != NULL )
-			parent->winHide( TRUE );
-		return;
-	}
-
-	if( parent == NULL )
-	{
-		// ABOVE for the same reason as the command tabs' (updateCommandTabButtons); the plate swallows
-		// clicks and the wheel on its steel, so neither reaches the world under it
-		parent = TheWindowManager->winCreate( NULL, WIN_STATUS_ENABLED | WIN_STATUS_HIDDEN | WIN_STATUS_ABOVE, 0, 0, 1, 1, signalKeysSystem );
-		if( parent == NULL )
-			return;
-		parent->winSetWindowId( signalParentId() );
-		parent->winSetDrawFunc( drawSignalPlate );
-		parent->winSetInputFunc( GameWinBlockInput );
-		for( Int kind = 0; kind < SIGNAL_KEYS; kind++ )
-		{
-			WinInstanceData inst;
-			inst.init();
-			BitSet( inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
-			GameWindow *button = TheWindowManager->gogoGadgetPushButton( parent,
-				WIN_STATUS_ENABLED | WIN_STATUS_IMAGE, 0, 0, 1, 1, &inst, NULL, TRUE );
-			m_signalKeys[ kind ] = button;
-			if( button == NULL )
-				continue;
-			GadgetButtonSetData( button, (void *)(intptr_t)( kind + 1 ) );
-			GadgetButtonSetAltSound( button, "GUICommandBarClick" );
-		}
-		m_signalParent = parent;
-	}
-
-	//
-	// A seat to the screen: the painting's own arithmetic for the piece it falls in (the left one for
-	// the radar's edge: its design-to-screen, the frame's travel since layoutPanels and drawPainting's
-	// radar column shift).  Then the artist's rule for a grown radar: Minimap Size over 100 grows the
-	// picture up out of its painted box with a flat steel frame round it (fitSquareRadar,
-	// drawGrownRadarFrame), and when that frame's top stands higher than the plate's foot, the plate and
-	// the keys go up together to stand on it.  Up only, never stretched or cut.
-	//
-	ICoord2D frameNow;
-	m_contextParent[ CP_MASTER ]->winGetScreenPosition( &frameNow.x, &frameNow.y );
-	struct Seat
-	{
-		static void toScreen( const IRegion2D &design, Int dx, Int dy, Int columnShift, IRegion2D *out )
-		{
-			const Int piece = ControlBarHudPieceForDesignX( 0.5f * ( design.lo.x + design.hi.x ) );
-			ControlBarPanelDesignToScreen( piece, &design, TheDisplay->getWidth(), TheDisplay->getHeight(), out );
-			const Int x = dx + ( piece == ControlBar::CB_PANEL_LEFT ? columnShift : 0 );
-			out->lo.x += x;
-			out->hi.x += x;
-			out->lo.y += dy;
-			out->hi.y += dy;
-		}
-	};
-	const Int dx = frameNow.x - m_panelOrigin.x;
-	const Int dy = frameNow.y - m_panelOrigin.y;
-	IRegion2D row, key[ SIGNAL_KEYS ];
-	Seat::toScreen( plate, dx, dy, m_radarColumnShift, &row );
-	for( Int kind = 0; kind < SIGNAL_KEYS; kind++ )
-	{
-		Seat::toScreen( seat[ kind ], dx, dy, m_radarColumnShift, &key[ kind ] );
-		row.lo.x = min( row.lo.x, key[ kind ].lo.x );
-		row.lo.y = min( row.lo.y, key[ kind ].lo.y );
-		row.hi.x = max( row.hi.x, key[ kind ].hi.x );
-		row.hi.y = max( row.hi.y, key[ kind ].hi.y );
-	}
-	m_signalPlateFoot = row.hi.y;
-
-	// the grown radar's lift.  The side's own frame (GrownRadarImage): the plate goes up as far as the
-	// glass well's top stands over the painted glass's (grown_glass; 0 or less).  The flat bands: as far
-	// as their top stands over the plate's foot
-	IRegion2D outer, inner;
-	Bool lit;
-	Int lift = 0;
-	if( getGrownRadarFrame( &outer, &inner, &lit ) )
-	{
-		if( m_controlBarSchemeManager->getGrownRadarPieces() != NULL )
-			lift = MIN( 0, inner.lo.y - ( m_radarFitBox[ RADAR_FIT_RADAR ].lo.y + frameNow.y ) );
-		else if( outer.lo.y < row.hi.y )
-			lift = outer.lo.y - row.hi.y;
-	}
-	if( lift != 0 )
-	{
-		row.lo.y += lift;
-		row.hi.y += lift;
-		for( Int kind = 0; kind < SIGNAL_KEYS; kind++ )
-		{
-			key[ kind ].lo.y += lift;
-			key[ kind ].hi.y += lift;
-		}
-	}
-	// Key Grid's shelf carries them at its left, each in its painted well (KeyGridRects::signalKeys)
-	if( m_keyGridLayout )
-	{
-		KeyGridRects kg;
-		getKeyGridRects( &kg );
-		row = kg.signals;
-		row.lo.x += dx;
-		row.hi.x += dx;
-		row.lo.y += dy;
-		row.hi.y += dy;
-		for( Int kind = 0; kind < SIGNAL_KEYS && kind < KEY_GRID_SIGNAL_KEYS; kind++ )
-		{
-			key[ kind ] = kg.signalKeys[ kind ];
-			key[ kind ].lo.x += dx;
-			key[ kind ].hi.x += dx;
-			key[ kind ].lo.y += dy;
-			key[ kind ].hi.y += dy;
-		}
-	}
-	m_signalPlateRect = row;
-	m_signalPlateShown = TRUE;
-	parent->winSetPosition( row.lo.x, row.lo.y );
-	parent->winSetSize( row.hi.x - row.lo.x, row.hi.y - row.lo.y );
-
-	// usable where the keys are, shown disabled elsewhere (the seats are painted); the armed one down
-	static const char *const labels[ SIGNAL_KEYS ] = { "GUI:SignalKeyAttack", "GUI:SignalKeyDefend", "GUI:SignalKeyAttention" };
-	static const Int metas[ SIGNAL_KEYS ] =
-	{
-		GameMessage::MSG_META_SIGNAL_ATTACK, GameMessage::MSG_META_SIGNAL_DEFEND, GameMessage::MSG_META_SIGNAL_ATTENTION
-	};
-	const Bool usable = signalsUsable();
-	const Int armed = usable ? (Int)TheInGameUI->getArmedSignal() : -1;
-	for( Int kind = 0; kind < SIGNAL_KEYS; kind++ )
-	{
-		GameWindow *button = m_signalKeys[ kind ];
-		if( button == NULL )
-			continue;
-		button->winSetPosition( key[ kind ].lo.x - row.lo.x, key[ kind ].lo.y - row.lo.y );
-		button->winSetSize( key[ kind ].hi.x - key[ kind ].lo.x, key[ kind ].hi.y - key[ kind ].lo.y );
-
-		const Image *const *art = m_controlBarSchemeManager->getSignalImages( kind );
-		if( art != NULL )
-		{
-			const Image *hilite = art[ 1 ] ? art[ 1 ] : art[ 0 ];
-			const Image *pushed = art[ 2 ] ? art[ 2 ] : hilite;
-			const Bool down = armed == kind;
-			GadgetButtonSetEnabledImage( button, down ? pushed : art[ 0 ] );
-			GadgetButtonSetHiliteImage( button, down ? pushed : hilite );
-			GadgetButtonSetHiliteSelectedImage( button, pushed );
-			GadgetButtonSetDisabledImage( button, art[ 3 ] ? art[ 3 ] : art[ 0 ] );
-		}
-		const Bool enabledNow = BitTest( button->winGetStatus(), WIN_STATUS_ENABLED ) ? TRUE : FALSE;
-		if( enabledNow != usable )
-			button->winEnable( usable );
-
-		// the name and the key the command map gives it now, rewritten only when it changed
-		UnicodeString tip = TheGameText->fetch( labels[ kind ] );
-		tip.concat( ControlBar_metaKeySuffix( metas[ kind ] ) );
-		if( tip.compare( button->winGetInstanceData()->getTooltipText() ) != 0 )
-			button->winSetTooltip( tip );
-	}
-	parent->winHide( FALSE );
-}
 

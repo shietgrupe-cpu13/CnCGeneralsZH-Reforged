@@ -27,7 +27,7 @@
 # is in place costs one directory check per library and nothing else.
 #
 #   --force   re-fetch even what is already there
-#   --no-art  leave the upscaled art alone (build-android.sh: a phone plays the shipped textures)
+#   --no-art  leave the upscaled art alone
 #
 # What it cannot get is the game itself: the .big files from a Zero Hour install go next to the
 # executable in GeneralsMD/Run, and the base game's in Run/ZH_Generals. The game says so on startup
@@ -75,7 +75,7 @@ get_file() { # url destination -> prints destination
   if [ -e "$destination" ]; then printf '%s\n' "$destination"; return 0; fi
   mkdir -p "$(dirname "$destination")"
   step "downloading $(basename "$destination")"
-  # Reforged Mobile Classic @port 13/12/2026 A flaky fetch gave tar "not in gzip format" and stopped
+  # A flaky fetch gave tar "not in gzip format" and stopped
   # the whole build (GitHub Actions, zlib).  Retry, and check the archive before keeping it: a
   # truncated transfer or an error page saved with a 200 must never be taken as downloaded.
   local attempt
@@ -177,7 +177,7 @@ install_zlib() {
     return 0
   fi
   local archive source
-  # Reforged Mobile Classic @port 13/12/2026 zlib.net answered GitHub's runners with something that
+  # zlib.net answered GitHub's runners with something that
   # was not a gzip archive (four checked attempts), while it is fine from other hosts.  The author's
   # own GitHub tag is the same 1.1.4 tree, and is the fallback when the official fossil fails.
   archive=$(get_file 'https://zlib.net/fossils/zlib-1.1.4.tar.gz' "$work/zlib-1.1.4.tar.gz") \
@@ -426,24 +426,6 @@ install_gamespy_unix_patch() {
     exit 1
   fi
   step "gamespy-gsi-unix.patch -> Libraries/Source/GameSpy"
-}
-
-# --- And its third, Libraries/Source/gamespy-android-no-cancel.patch: Android's Bionic has no
-# pthread_cancel, so gsiCancelThread detaches the thread there instead.  Only an __ANDROID__ branch
-# is added; Linux and macOS compile what they did, and vendor.ps1 has nothing to apply.
-install_gamespy_android_patch() {
-  local destination="$libraries/Source/GameSpy"
-  local source_file="$destination/src/common/linux/gsthreadlinux.c"
-  if grep -q 'Zero Hour Reforged: Android' "$source_file" 2>/dev/null; then return 0; fi
-  local patch="$libraries/Source/gamespy-android-no-cancel.patch"
-  GIT_CEILING_DIRECTORIES="$libraries/Source" \
-    git -C "$destination" -c core.autocrlf=false apply "$patch" || true
-  if ! grep -q 'Zero Hour Reforged: Android' "$source_file" 2>/dev/null; then
-    echo "[vendor] gamespy-android-no-cancel.patch did not apply to Libraries/Source/GameSpy" >&2
-    echo "[vendor] ($source_file still lacks its marker)" >&2
-    exit 1
-  fi
-  step "gamespy-android-no-cancel.patch -> Libraries/Source/GameSpy"
 }
 
 # --- FFmpeg. Not fetched by either script: Libraries/Source/FFmpeg/dist is committed, and it is a
@@ -803,7 +785,6 @@ report_directx
 install_gamespy
 install_gamespy_patch
 install_gamespy_unix_patch
-install_gamespy_android_patch
 install_sdl3
 install_sdl3_patch
 install_miniaudio

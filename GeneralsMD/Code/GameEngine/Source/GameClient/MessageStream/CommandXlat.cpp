@@ -65,13 +65,10 @@
 #include "GameClient/GameText.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/GUICallbacks.h"
-#include "GameClient/TouchControls.h"
-#include "GameClient/TouchUI.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/Shell.h"
 #include "GameClient/ControlBar.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/HotkeyScheme.h"
 #include "GameClient/SelectionInfo.h"
 #include "GameClient/SelectionXlat.h"
@@ -79,6 +76,7 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/ExperienceTracker.h"
+#include "GameLogic/FogOrder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Object.h"						
@@ -183,15 +181,16 @@ SignalKind Command_signalKindForMeta( GameMessage::Type meta )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** Attack here is the beacon's request; defend here is the call for help a computer ally makes when
-	* its own base is hit, so an Air personality flies to the spot and an Attacker or Rusher hits the
-	* base of whoever is fighting there.  Look here asks nothing. */
+/** Attack here is the beacon's request; defend here and help are the call for help a computer ally
+	* makes when its own base is hit, so an Air personality flies to the spot and an Attacker or Rusher
+	* hits the base of whoever is fighting there.  Look here, danger and on my way ask nothing. */
 Int Command_teamRequestForSignal( SignalKind kind )
 {
 	switch( kind )
 	{
 		case SIGNAL_ATTACK:		return AIREQ_ATTACK;
-		case SIGNAL_DEFEND:		return AIREQ_HELP;
+		case SIGNAL_DEFEND:
+		case SIGNAL_HELP:			return AIREQ_HELP;
 		default:							return -1;
 	}
 }
@@ -1529,43 +1528,56 @@ GameMessage::Type CommandTranslator::createEnterMessage( Drawable *enter,
 /** Enter the other way round: with a transport, a bunker or anything else that holds units
 	* selected, a click on one of your own units that would fit in it puts that unit inside.  Every
 	* selected object has to be yours and hold others, the clicked unit yours, not selected and not
-	* inside something already, and the first selected container it has a seat in takes it. */
+	* inside something already, and the nearest selected container it has a seat in takes it. */
 //-------------------------------------------------------------------------------------------------
 static Drawable *boardingContainer( const Object *passenger )
 {
 	if( passenger == NULL || !passenger->isLocallyControlled() || passenger->isContained() )
 		return NULL;
 	Drawable *container = NULL;
+	Real nearestSquared = 0.0f;
 	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
 	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
 	{
 		const Object *obj = (*it)->getObject();
 		if( obj == NULL || obj == passenger || !obj->isLocallyControlled() || obj->getContain() == NULL )
 			return NULL;
-		// ponytail: the first container with a seat, not the nearest; pick by distance if a mixed selection of transports wants it
-		if( container == NULL && TheActionManager->canEnterObject( passenger, obj, CMD_FROM_PLAYER, CHECK_CAPACITY ) )
+		if( !TheActionManager->canEnterObject( passenger, obj, CMD_FROM_PLAYER, CHECK_CAPACITY ) )
+			continue;
+		const Real dx = obj->getPosition()->x - passenger->getPosition()->x;
+		const Real dy = obj->getPosition()->y - passenger->getPosition()->y;
+		const Real distanceSquared = dx * dx + dy * dy;
+		if( container == NULL || distanceSquared < nearestSquared )
+		{
 			container = *it;
+			nearestSquared = distanceSquared;
+		}
 	}
 	return container;
 }
 
 //-------------------------------------------------------------------------------------------------
-/** MSG_ENTER orders the logic's selected group into its target (GameLogicDispatch), whatever its
-	* first argument says.  So the passenger is made the group for that one order and the selection
-	* the player is looking at goes straight back after it, all from this player and on the same
-	* frame, as any other selection change would. */
+/** A vehicle goes and picks the passenger up.  A building, a bunker, the railed ferry and a vehicle that
+	* cannot move now (a Battle Bus gone bunker, one under an EMP) has it walk over.
+	* MSG_ENTER orders the logic's selected group (GameLogicDispatch), so whichever of the two travels is
+	* made the group for that one order and the selection the player is looking at goes straight back
+	* after it, all from this player and on the same frame, as any other selection change would. */
 //-------------------------------------------------------------------------------------------------
 static void boardIntoContainer( Drawable *passenger, Drawable *container )
 {
-	DrawableList rider;
-	rider.push_back( passenger );
+	const Object *holder = container->getObject();
+	const Bool isFetched = holder->isKindOf( KINDOF_VEHICLE ) && holder->isMobile();
+	Drawable *traveller = isFetched ? container : passenger;
+
+	DrawableList speaker;
+	speaker.push_back( traveller );
 	PickAndPlayInfo info;
-	info.m_drawTarget = container;
-	pickAndPlayUnitVoiceResponse( &rider, GameMessage::MSG_ENTER, &info );
+	info.m_drawTarget = isFetched ? passenger : container;
+	pickAndPlayUnitVoiceResponse( &speaker, isFetched ? GameMessage::MSG_DO_MOVETO : GameMessage::MSG_ENTER, &info );
 
 	GameMessage *alone = TheMessageStream->appendMessage( GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND );
 	alone->appendBooleanArgument( TRUE );
-	alone->appendObjectIDArgument( passenger->getObject()->getID() );
+	alone->appendObjectIDArgument( traveller->getObject()->getID() );
 	// the shift mark evaluateContextCommand put down goes to the very next message the logic reads
 	// (OrderQueue::takeMessage), which is the group above; the enter needs its own
 	if( TheInGameUI->isInWaypointMode() )
@@ -1574,6 +1586,8 @@ static void boardIntoContainer( Drawable *passenger, Drawable *container )
 	GameMessage *enterMsg = TheMessageStream->appendMessage( GameMessage::MSG_ENTER );
 	enterMsg->appendObjectIDArgument( passenger->getObject()->getID() );
 	enterMsg->appendObjectIDArgument( container->getObject()->getID() );
+	if( isFetched )
+		enterMsg->appendBooleanArgument( TRUE );		// OrderQueue::isFetch
 
 	GameMessage *back = TheMessageStream->appendMessage( GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND );
 	back->appendBooleanArgument( TRUE );
@@ -1789,6 +1803,119 @@ static Bool isRallyEnterTarget( const Object *obj )
 	const ObjectSeenState *seen = obj->getSeenStateFor( localPlayer->getPlayerIndex() );
 	const Team *seenTeam = seen ? TheTeamFactory->findTeamByID( seen->teamID ) : NULL;
 	return localPlayer->getRelationship( seenTeam ? seenTeam : obj->getTeam() ) != ENEMIES;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The capture button of the first selected unit that can take the building, NULL when none can. */
+// ------------------------------------------------------------------------------------------------
+static const CommandButton *captureButtonOfSelection( const RememberedStructure& structure )
+{
+	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+	{
+		const Object *unit = (*it)->getObject();
+		if( !FogOrder_canCarryOut( FOG_ORDER_CAPTURE, unit, structure ) )
+			continue;
+
+		const CommandSet *set = TheControlBar->findCommandSet( unit->getCommandSetString() );
+		for( Int i = 0; set != NULL && i < MAX_COMMANDS_PER_SET; ++i )
+		{
+			const CommandButton *button = set->getCommandButton( i );
+			if( button != NULL && button->getCommandType() == GUI_COMMAND_SPECIAL_POWER
+					&& FogOrder_isCapturePower( button->getSpecialPowerTemplate() ) )
+				return button;
+		}
+	}
+	return NULL;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** As with a building in sight, every selected unit has to be able to gather there and one is enough to
+	* attack it, and an attack comes before a capture unless the capture button is armed. */
+// ------------------------------------------------------------------------------------------------
+static FogOrderKind fogOrderOfSelection( const RememberedStructure& structure )
+{
+	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+	Bool canAllGather = TRUE;
+	Bool canAnyAttack = FALSE;
+	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+	{
+		const Object *unit = (*it)->getObject();
+		canAllGather = canAllGather && FogOrder_canCarryOut( FOG_ORDER_GATHER, unit, structure );
+		canAnyAttack = canAnyAttack || FogOrder_canCarryOut( FOG_ORDER_ATTACK, unit, structure );
+	}
+	return canAllGather ? FOG_ORDER_GATHER : canAnyAttack ? FOG_ORDER_ATTACK : FOG_ORDER_CAPTURE;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** A click on a building the fog only remembers (FogOrder.h), or what the cursor says over one.  The hint names
+	* no object, since there may be none.  FALSE leaves the click to the ground: no such building is under the
+	* pixel, or the selection has nothing to do there. */
+// ------------------------------------------------------------------------------------------------
+Bool CommandTranslator::orderAtRememberedStructure( const ICoord2D *pixel, const Coord3D *ground, CommandEvaluateType commandType )
+{
+	const CommandButton *armed = TheInGameUI->getGUICommand();
+	if( ( armed != NULL && !FogOrder_isCapturePower( armed->getSpecialPowerTemplate() ) )
+			|| !TheInGameUI->areSelectedObjectsControllable() || TheInGameUI->isInForceMoveToMode()
+			|| TheInGameUI->isForceFireOn() || TheInGameUI->isOrderKeyArmed()
+			|| TheInGameUI->canSelectedObjectsOverrideSpecialPowerDestination( ground, InGameUI::SELECTION_ANY ) )
+		return FALSE;
+
+	RememberedStructure structure;
+	if( !TheTacticalView->pickRememberedStructure( pixel, &structure ) )
+		return FALSE;
+
+	const FogOrderKind kind = armed != NULL ? FOG_ORDER_CAPTURE : fogOrderOfSelection( structure );
+	const CommandButton *captureButton = kind == FOG_ORDER_CAPTURE ? captureButtonOfSelection( structure ) : NULL;
+	if( kind == FOG_ORDER_CAPTURE && captureButton == NULL )
+		return FALSE;
+
+	if( commandType == DO_HINT )
+	{
+		GameMessage::Type hint = GameMessage::MSG_DOCK_HINT;
+		if( armed != NULL )
+			hint = GameMessage::MSG_VALID_GUICOMMAND_HINT;
+		else if( kind == FOG_ORDER_ATTACK )
+			hint = GameMessage::MSG_DO_ATTACK_OBJECT_HINT;
+		else if( kind == FOG_ORDER_CAPTURE )
+			hint = captureButton->getSpecialPowerTemplate()->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING
+				? GameMessage::MSG_HACK_HINT : GameMessage::MSG_CAPTUREBUILDING_HINT;
+		TheMessageStream->appendMessage( hint )->appendObjectIDArgument( INVALID_ID );
+		return TRUE;
+	}
+
+	if( TheInGameUI->isInWaypointMode() )
+		TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
+
+	PickAndPlayInfo voice;
+	GameMessage *order;
+	switch( kind )
+	{
+		case FOG_ORDER_GATHER:
+			order = TheMessageStream->appendMessage( GameMessage::MSG_DOCK );
+			order->appendObjectIDArgument( structure.id );
+			break;
+
+		case FOG_ORDER_ATTACK:
+			order = TheMessageStream->appendMessage( GameMessage::MSG_DO_ATTACK_OBJECT );
+			order->appendObjectIDArgument( structure.id );
+			break;
+
+		default:
+			order = TheMessageStream->appendMessage( GameMessage::MSG_DO_SPECIAL_POWER_AT_OBJECT );
+			order->appendIntegerArgument( captureButton->getSpecialPowerTemplate()->getID() );
+			order->appendObjectIDArgument( structure.id );
+			order->appendIntegerArgument( captureButton->getOptions() );
+			order->appendObjectIDArgument( INVALID_ID );
+			voice.m_specialPowerType = captureButton->getSpecialPowerTemplate()->getSpecialPowerType();
+			break;
+	}
+	FogOrder_writeSpot( order, structure.spot );
+	pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), order->getType(), &voice );
+
+	if( armed != NULL )
+		TheInGameUI->setGUICommand( NULL );
+	return TRUE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2848,8 +2975,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			// on: the wide selection is a decision, not something that happens to you because the
 			// screen happened to hold nothing new.
 			//
-			enum { SELECT_MATCHING_AGAIN_MS = 500 };		///< real time: the client frame rate is uncapped
-			static UnsignedInt s_lastMatchingMs = 0;
+			static UnsignedInt s_lastMatchingMs = 0;	// SELECT_MATCHING_AGAIN_MS is real time: the client frame rate is uncapped
 
 			const UnsignedInt now = Clock_Milliseconds();
 			const Bool again = ( s_lastMatchingMs != 0
@@ -2887,10 +3013,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				for( temp; temp != NULL; temp = temp->getPrevDrawable() )
 				{
 					const Object *object = temp->getObject();
-					// if you've reached the end of the list, don't select anything
+					// a wreck that stays has no object (Drawable::walkWreck)
 					if( !object )
 					{
-						break;
+						continue;
 					}
 					else if( object && object->isMobile() && object->isLocallyControlled() && !object->isContained() && !object->isKindOf( KINDOF_NO_SELECT ) )
 					{
@@ -3196,10 +3322,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				for( temp; temp != NULL; temp = temp->getPrevDrawable() )
 				{
 					const Object *object = temp->getObject();
-					// if you've reached the end of the list, don't select anything
+					// a wreck that stays has no object (Drawable::walkWreck)
 					if( !object )
 					{
-						break;
+						continue;
 					}
 					// make sure you select only workers
 					else if( object && object->isLocallyControlled() && !object->isContained() && object->isKindOf(KINDOF_DOZER) )
@@ -3605,14 +3731,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
-		// the sidebar's sell and repair cursors from a key, in every layout (Red Alert's L and K)
+		// the Red Alert style sidebar's sell and repair cursors, gone with it on 2026-12-12; the names stay
+		// so a Hotkeys file that binds them still parses, and the key does nothing
 		case GameMessage::MSG_META_SELL_MODE:
-			Sidebar_pressSell();
-			disp = DESTROY_MESSAGE;
-			break;
-
 		case GameMessage::MSG_META_REPAIR_MODE:
-			Sidebar_pressRepair();
 			disp = DESTROY_MESSAGE;
 			break;
 
@@ -3705,25 +3827,14 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_META_SIGNAL_ATTACK:
 		case GameMessage::MSG_META_SIGNAL_DEFEND:
 		case GameMessage::MSG_META_SIGNAL_ATTENTION:
-			if ((TheGameLogic->isInMultiplayerGame() || TheGameLogic->isInSkirmishGame()) && !TheGameLogic->isInReplayGame() &&
-				ThePlayerList->getLocalPlayer()->isPlayerActive())
+			if( TheInGameUI->canSendSignals() )
 			{
 				const ICoord2D *cursor = &TheMouse->getMouseStatus()->pos;
 				Coord3D world;
-				if( TheRadar->screenPixelToWorld( cursor, &world ) || TheTacticalView->screenToTerrain( cursor, &world ) )
-				{
-					const SignalKind kind = Command_signalKindForMeta( t );
-					GameMessage *signalMsg = TheMessageStream->appendMessage( GameMessage::MSG_PLACE_SIGNAL );
-					signalMsg->appendLocationArgument( world );
-					signalMsg->appendIntegerArgument( kind );
-					const Int request = Command_teamRequestForSignal( kind );
-					if( request >= 0 )
-					{
-						GameMessage *requestMsg = TheMessageStream->appendMessage( GameMessage::MSG_TEAM_REQUEST );
-						requestMsg->appendIntegerArgument( request );
-						requestMsg->appendLocationArgument( world );
-					}
-				}
+				if( TheRadar->screenPixelToWorld( cursor, &world ) )
+					TheInGameUI->sendSignal( Command_signalKindForMeta( t ), world, INVALID_ID );
+				else if( TheTacticalView->screenToTerrain( cursor, &world ) )
+					TheInGameUI->sendSignal( Command_signalKindForMeta( t ), world, InGameUI::pickSignalTarget( *cursor ) );
 			}
 			disp = DESTROY_MESSAGE;
 			break;
@@ -3778,13 +3889,6 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			//
 			Bool cancelledSomething = FALSE;
 
-			// a phone's Back on the Tab screen or the Communicator closes that sheet, not the match
-			if( TouchUI_enabled() && Diplomacy_isShown() )
-			{
-				HideDiplomacy();
-				cancelledSomething = TRUE;
-			}
-
 			// the general's promotion screen closes on escape like every other overlay in the game
 			if( TheControlBar && TheControlBar->isPurchaseScienceVisible() )
 			{
@@ -3807,16 +3911,6 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				TheInGameUI->setGUICommand( NULL );
 				cancelledSomething = TRUE;
 			}
-
-			if( TheInGameUI->isSignalArmed() )
-			{
-				TheInGameUI->disarmSignal();
-				cancelledSomething = TRUE;
-			}
-
-			// the sidebar's sell or repair cursor
-			if( Sidebar_cancelCursorMode() )
-				cancelledSomething = TRUE;
 
 			// cancel an active "gg" surrender countdown first
 			if( TheInGameUI->handleOverlayEscape() )
@@ -3970,18 +4064,13 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		// the bar's command tabs, as a click on the tab: open it, or close it when it is the one open.
-		// A tab the bar cannot show closes again on its next update (updateCommandTabButtons).  In the
-		// Red Alert style layout the four keys pick the sidebar's tabs by place, left to right as the
-		// keys Q W E R lie: Buildings, Ground, Aircraft, Defence open Bina, Yükseltmeler ve güçler, Piyade, Araç
+		// A tab the bar cannot show closes again on its next update (updateCommandTabButtons).  Defence
+		// was the Red Alert style sidebar's fourth tab and opens nothing now
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS:
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND:
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT:
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE:
-			if( TheControlBar && TheControlBar->isSidebarLayout() )
-				Sidebar_selectTab( t == GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS ? SIDEBAR_TAB_BUILDINGS
-					: t == GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND ? SIDEBAR_TAB_POWERS
-					: t == GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT ? SIDEBAR_TAB_INFANTRY : SIDEBAR_TAB_VEHICLES );
-			else if( TheControlBar && t != GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE )
+			if( TheControlBar && t != GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE )
 				TheControlBar->toggleCommandTab( ControlBar::COMMAND_TAB_BUILDINGS + ( t - GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS ) );
 			disp = DESTROY_MESSAGE;
 			break;
@@ -4319,7 +4408,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_BEGIN_WAYPOINTS:
-		case GameMessage::MSG_META_BEGIN_WAYPOINTS_KEY:	// Z held under Red Alert; Alt and Z share the one flag
+		case GameMessage::MSG_META_BEGIN_WAYPOINTS_KEY:	// a second waypoint hold; both share the one flag
 //			DEBUG_ASSERTCRASH( !TheInGameUI->isInWaypointMode(), ("Setting m_waypointMode but it's already set!") );
 			TheInGameUI->setWaypointMode( true );
 			DEBUG_LOG(( "HOTKEYS: waypoint mode on\n" ));	// a rebound hold reads back from the log
@@ -4480,7 +4569,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			//
 			if (isForceAttackTargeting()) {
 				evaluateForceAttack( NULL, &position, DO_HINT );
-			} else {
+			} else if( !orderAtRememberedStructure( &TheMouse->getMouseStatus()->pos, &position, DO_HINT ) ) {
 				evaluateContextCommand( NULL, &position, DO_HINT );
 			}
 
@@ -4619,31 +4708,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			// Those are aimed with the left button in every mouse, so a right click while a key is armed
 			// puts the key down and gives no order, and a right click with Ctrl held gives none either.
 			// A pan leaves the key armed.
-			//
-			// Reforged Mobile Classic @port 13/12/2026 The touch force-attack button is a mode, not
-			// a held key: a finger has no Ctrl, so on a touch session a right click while it is lit
-			// is the attack Ctrl+click gives (evaluateForceAttack, as the left button does), and
-			// the mode stays on until its button is pressed again.  An armed key still cancels
-			// first, and the desktop mouse keeps its cancel.
-			const Bool forceAttackMode = TheInGameUI->isInForceAttackMode();
-			if( TheInGameUI->isOrderKeyArmed() || forceAttackMode )
+			if( TheInGameUI->isOrderKeyArmed() || TheInGameUI->isInForceAttackMode() )
 			{
-				const Bool armed = TheInGameUI->isOrderKeyArmed();
 				if( isRightClick )
 					TheInGameUI->clearAttackMoveToMode();
-
-				if( isRightClick && forceAttackMode && !armed && TheGlobalData->rightButtonOrders()
-						&& TouchUI_enabled() && TheTacticalView != NULL
-						&& msg->getArgument( 0 )->pixelRegion.height() == 0 && msg->getArgument( 0 )->pixelRegion.width() == 0 )
-				{
-					Coord3D pos;
-					TheTacticalView->screenToTerrain( &msg->getArgument( 0 )->pixel, &pos );
-					UnsignedInt pickType = getPickTypesForContext( TRUE );
-					Drawable *draw = TheTacticalView->pickDrawable( &msg->getArgument( 0 )->pixelRegion.lo,
-																													TRUE, (PickType) pickType );
-					evaluateForceAttack( draw, &pos, DO_COMMAND );
-				}
-
 				disp = DESTROY_MESSAGE;
 				break;
 			}
@@ -4677,7 +4745,8 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 					Drawable *draw = TheTacticalView->pickDrawable(&msg->getArgument(0)->pixelRegion.lo,
 																													FALSE,
 																													(PickType) pickType);
-					evaluateContextCommand( draw, &pos, DO_COMMAND );
+					if( draw != NULL || !orderAtRememberedStructure( &msg->getArgument( 0 )->pixelRegion.lo, &pos, DO_COMMAND ) )
+						evaluateContextCommand( draw, &pos, DO_COMMAND );
 
 					disp = DESTROY_MESSAGE;
 				}
@@ -4755,7 +4824,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 				if (isForceAttackTargeting()) {
 					evaluateForceAttack( draw, &pos, DO_COMMAND );
-				} else {
+				} else if( draw != NULL || !orderAtRememberedStructure( &msg->getArgument( 0 )->pixelRegion.lo, &pos, DO_COMMAND ) ) {
 					evaluateContextCommand( draw, &pos, DO_COMMAND );
 				}
 

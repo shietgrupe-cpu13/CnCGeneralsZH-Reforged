@@ -64,11 +64,10 @@
 #include "GameNetwork/IPEnumeration.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/LANGameInfo.h"
+#include "GameNetwork/LanRoom.h"
 #include "GameNetwork/GameSpy/LobbyUtils.h"
-#include "GameClient/Display.h"
-#include "GameClient/DisplayStringManager.h"
-#include "GameClient/MenuBoxParts.h"
-#include "GameClient/TouchUI.h"
+#include "GameClient/SoloLan.h"
+#include "GameClient/SoloShell.h"
 #include "GameClient/UIStyle.h"
 
 Bool LANisShuttingDown = false;
@@ -317,45 +316,6 @@ static void hostRoom( Int mode )
 	TheLAN->RequestGameCreate( UnicodeString(u""), FALSE );
 }
 
-/// the Missions picker's CO-OP: a room on TheCoopPick's mission (LanGameOptionsMenu spends the pick)
-static void hostCoopRoom( void )
-{
-	hostRoom( HOST_MODE_COOP );
-}
-
-/* MISSIONS, left of JOIN GAME as CREATE GAME stands right of it: the online hub's picker over the lobby.
-	 The master has no window for it, so it is made once on the panel the foot's keys sit on.
-	 ponytail: desktop only, a phone's foot row has no room left; a fourth key there when touch wants co-op */
-static GameWindow *buttonMissions = NULL;
-static const char *const MISSIONS_KEY = "LanLobbyMenu.wnd:ButtonMissions";
-
-static void makeMissionsKey( void )
-{
-	buttonMissions = NULL;
-	GameWindow *panel = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "LanLobbyMenu.wnd:GadgetParent" ) );
-	if (panel == NULL || TouchUI_enabled())
-		return;
-	const NameKeyType id = NAMEKEY( MISSIONS_KEY );
-	buttonMissions = TheWindowManager->winGetWindowFromId( panel, id );		// the lobby's next init
-	if (buttonMissions == NULL)
-	{
-		WinInstanceData inst;
-		inst.init();
-		BitSet( inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
-		inst.m_decoratedNameString = MISSIONS_KEY;
-		inst.m_id = (Int)id;
-		buttonMissions = TheWindowManager->gogoGadgetPushButton( panel, WIN_STATUS_ENABLED, 0, 0, 1, 1, &inst,
-			UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE ), FALSE );
-		if (buttonMissions == NULL)
-			return;
-	}
-	GadgetButtonSetText( buttonMissions, TheGameText->fetch( "GUI:OnlineHubMissions" ) );
-	LobbyMenuKey( buttonMissions, FALSE );
-	LobbyPlaceOnBoard( buttonMissions, 928, 976, 1228, 1028 );
-	buttonMissions->winHide( FALSE );
-	buttonMissions->winBringToTop();
-}
-
 //external declarations of the Gadgets the callbacks can use
 NameKeyType listboxChatWindowID = NAMEKEY_INVALID;
 GameWindow *listboxChatWindow = NULL;
@@ -434,8 +394,6 @@ static Bool lanRow( LANGameInfo *game, LobbyGameRow &row )
 		if (slot->isOccupied())
 			++row.seated;
 	}
-	row.ping = -1;
-	row.password = FALSE;
 	// a LAN announcement carries no build: the host refuses another build's join, and says so
 	row.state = LobbyGameStateOf( FALSE, game->isGameInProgress(), FALSE, row.seated >= row.seats );
 	return TRUE;
@@ -446,13 +404,13 @@ static void drawLanGameRow( GameWindow *list, Int row, const IRegion2D &rect, co
 	(void)clip;
 	LobbyGameRow game;
 	if (TheLAN && lanRow( TheLAN->LookupGameByListOffset( row ), game ))
-		LobbyDrawGameRow( row, game, rect, TRUE );
+		LobbyDrawGameRow( row, game, rect );
 }
 
 static void drawLanGames( GameWindow *window, WinInstanceData * )
 {
 	LobbyDrawRows( window, drawLanGameRow );
-	LobbyDrawGameFoot( window, FALSE, TheGameText->fetch( "GUI:LobbyEmptyLan" ) );
+	LobbyDrawGameFoot( window, TheGameText->fetch( "GUI:LobbyEmptyLan" ) );
 }
 
 static void drawLanPlayerRow( GameWindow *list, Int row, const IRegion2D &rect, const IRegion2D &clip )
@@ -470,80 +428,6 @@ static void drawLanPlayerRow( GameWindow *list, Int row, const IRegion2D &rect, 
 	LobbyDrawCell( list, row, 0, inset, clip, LOBBY_ALIGN_LEFT );
 }
 
-static UnicodeString s_lanWholeName;		///< touch: the local name before the protocol's 12 letters cut it
-
-/* touch: the LAN carries 12 letters of a name, so a longer one goes out cut with the ellipsis (LanLobbyMenuInit);
-	 our own row knows the whole name and shows it as far as the column takes it, cut there only if it must */
-static void showWholeLocalName( GameWindow *list, Int row )
-{
-	const UnicodeString cut = LobbyCutName( s_lanWholeName, g_lanPlayerNameLength );
-	Color color;
-	const UnicodeString shown = GadgetListBoxGetTextAndColor( list, &color, row, 0 );
-	if (s_lanWholeName.compare( cut ) == 0 || shown.compare( cut ) != 0)
-		return;
-	Int x, y, left, width;
-	list->winGetScreenPosition( &x, &y );
-	LobbyColumnSpan( list, x, 0, left, width );
-	const UnicodeString whole = UIStyle::fitName( s_lanWholeName, list->winGetFont(),
-		width - 2 * UIStyle::tallPx( 10.0f ) - UIStyle::px( 2.0f ) );
-	if (whole.compare( shown ) != 0)
-		GadgetListBoxAddEntryText( list, whole, color, row, 0 );
-}
-
-/* touch: the name field holds the protocol's 12 letters (MAXLEN 12), so a longer name sits in it cut with the
-	 ellipsis; while nobody types in it the field shows the whole name as far as its width takes it, as our row in the
-	 players' list does.  The entry draws its well with its own words hidden, then the whole name where they stand. */
-static GameWinDrawFunc s_nameEntryDraw = NULL;
-static DisplayString *s_nameWhole = NULL;
-
-static void drawLanNameEntry( GameWindow *window, WinInstanceData *instData )
-{
-	const UnicodeString cut = LobbyCutName( s_lanWholeName, g_lanPlayerNameLength );
-	const Bool whole = s_lanWholeName.compare( cut ) != 0 && GadgetTextEntryGetText( window ).compare( cut ) == 0
-		&& TheWindowManager->winGetFocus() != window && BitTest( window->winGetStatus(), WIN_STATUS_ENABLED );
-	if (!whole)
-	{
-		if (s_nameEntryDraw)
-			s_nameEntryDraw( window, instData );
-		return;
-	}
-	const Color enabled = window->winGetEnabledTextColor(), enabledBorder = window->winGetEnabledTextBorderColor();
-	const Color hilite = window->winGetHiliteTextColor(), hiliteBorder = window->winGetHiliteTextBorderColor();
-	window->winSetEnabledTextColors( WIN_COLOR_UNDEFINED, enabledBorder );
-	window->winSetHiliteTextColors( WIN_COLOR_UNDEFINED, hiliteBorder );
-	if (s_nameEntryDraw)
-		s_nameEntryDraw( window, instData );
-	window->winSetEnabledTextColors( enabled, enabledBorder );
-	window->winSetHiliteTextColors( hilite, hiliteBorder );
-
-	// where W3DGadgetTextEntryDraw puts a line that fits: 7 in, centred, 14 of the width its room
-	Int x, y, width, height;
-	window->winGetScreenPosition( &x, &y );
-	window->winGetSize( &width, &height );
-	GameFont *font = window->winGetFont();
-	// fitted again only for a new string, font or width: the whole name is set once a visit (LanLobbyMenuInit),
-	// and the string goes with the screen (shutdownComplete)
-	static Int fittedWidth = -1;
-	if (s_nameWhole == NULL)
-	{
-		s_nameWhole = TheDisplayStringManager->newDisplayString();
-		fittedWidth = -1;
-	}
-	if (s_nameWhole->getFont() != font)
-	{
-		s_nameWhole->setFont( font );
-		fittedWidth = -1;
-	}
-	if (fittedWidth != width)
-	{
-		fittedWidth = width;
-		s_nameWhole->setText( UIStyle::fitName( s_lanWholeName, font, width - 14 ) );
-	}
-	const Bool lit = BitTest( instData->getState(), WIN_STATE_HILITED );
-	s_nameWhole->draw( x + 7, y + max( 1, ( height - TheWindowManager->winFontHeight( font ) ) / 2 ),
-		lit ? hilite : enabled, lit ? hiliteBorder : enabledBorder );
-}
-
 /// the players, the local one gold
 static void drawLanPlayers( GameWindow *window, WinInstanceData * )
 {
@@ -551,94 +435,27 @@ static void drawLanPlayers( GameWindow *window, WinInstanceData * )
 	for (Int row = 0; TheLAN && row < GadgetListBoxGetNumEntries( window ); ++row)
 		if ((UnsignedInt)(uintptr_t)GadgetListBoxGetItemData( window, row, 0 ) == TheLAN->GetLocalIP())
 			local = row;
-	if (TouchUI_enabled() && local >= 0)
-		showWholeLocalName( window, local );
 	LobbyDrawRows( window, drawLanPlayerRow, local );
-}
-
-/* The phone's games head (LanLobbyMenuTouch.wnd): GAMES and its count at 180 beside the players' head, the
-	 column words a line under them at 238, the rule at 260 over the list's 264.  LobbyDrawGameHead's 33 between
-	 its two lines holds desktop type, not the 13 dp floor's 30 px.
-	 ponytail: the LAN column words copied from LobbyUtils.cpp's HEAD_KEYS; LobbyDrawGameHead taking the touch
-	 spacing itself would retire this and fix the online list's head too */
-static void drawLanTouchGameHead( const UnicodeString &count )
-{
-	LobbyDrawSection( TheGameText->fetch( "GUI:Games" ), count, UIStyle::ONLINE_LEFT, 180, 1310, 0 );
-	static const struct { Int column; const char *key; } HEADS[] = {
-		{ LOBBY_COL_GAME, "GUI:OnlineLobbyColGame" }, { LOBBY_COL_MODE, "GUI:OnlineHeadMode" },
-		{ LOBBY_COL_MAP, "GUI:OnlineMapLabel" }, { LOBBY_COL_PLAYERS, "GUI:OnlineLobbyColPlayers" },
-		{ LOBBY_COL_STATE, "GUI:DisconnectState" } };
-	GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
-	const Int middle = LobbyBoardY( 238.0f );
-	for (Int i = 0; i < (Int)ARRAY_SIZE( HEADS ); ++i)
-	{
-		Int left, right;
-		if (LobbyGameColumnSpan( HEADS[ i ].column, TRUE, left, right ))
-			UIStyle::drawTracked( UIStyle::capitals( TheGameText->fetch( HEADS[ i ].key ) ), font, LobbyBoardX( (Real)left ),
-				middle - font->height / 2, UIStyle::MUTED, UIStyle::MENU_LABEL_TRACKING );
-	}
-	UIStyle::litLine( LobbyBoardX( (Real)UIStyle::ONLINE_LEFT ), LobbyBoardY( 260.0f ),
-		LobbyBoardX( 1286.0f ) - LobbyBoardX( (Real)UIStyle::ONLINE_LEFT ), 1, UIStyle::FRAME );
-}
-
-/* touch: the foot one row of 64 dp keys on the content's edges, JOIN GAME the main key at the right, CREATE GAME
-	 8 dp before it, DIRECT CONNECT at the left; the chat's entry and SEND 48 dp high and the players' list end 8 dp
-	 over the keys, the chat's log 8 dp over the entry.  On the spread board (LobbySpreadBoard), in screen pixels. */
-static Int lanTouchKeysTop( void )
-{
-	return LobbyBoardY( 1028.0f ) - TouchUI_primaryKeyHeight();
-}
-
-static void placeLanTouchFoot( void )
-{
-	const Int top = lanTouchKeysTop(), bottom = top + TouchUI_primaryKeyHeight();
-	const Int left = LobbyBoardX( (Real)UIStyle::ONLINE_LEFT ), right = LobbyBoardX( (Real)UIStyle::ONLINE_RIGHT );
-	const Int width = TouchUI_primaryKeyWidth(), gap = TouchUI_gap();
-	LobbyPlaceOnScreen( buttonDirectConnect, MenuBox::region( left, top, left + width, bottom ) );
-	LobbyPlaceOnScreen( buttonJoin, MenuBox::region( right - width, top, right, bottom ) );
-	LobbyPlaceOnScreen( buttonHost, MenuBox::region( right - 2 * width - gap, top, right - width - gap, bottom ) );
-	const Int entryBottom = top - gap, entryTop = entryBottom - TouchUI_target();
-	const Int chatRight = LobbyBoardX( 1310.0f ), sendLeft = LobbyBoardX( 1110.0f );
-	LobbyPlaceOnScreen( textEntryChat, MenuBox::region( left, entryTop, sendLeft - gap, entryBottom ) );
-	LobbyPlaceOnScreen( buttonEmote, MenuBox::region( sendLeft, entryTop, chatRight, entryBottom ) );
-	LobbyPlaceOnScreen( listboxChatWindow, MenuBox::region( left, LobbyBoardY( 582.0f ), chatRight, entryTop - gap ) );
 }
 
 /// the panel: frame A on its glass, the head, the games', the chat's and the players' heads, the foot's hint
 static void drawLanPanel( GameWindow *window, WinInstanceData *instData )
 {
-	// on a phone the board is spread over the safe area (LobbySpreadBoard) and stands on it as every sheet does
-	// (TouchBox::drawSheetFrame): the screen veiled, the glass and the touch frame, the strips beside it dark
-	const Bool touch = TouchUI_enabled();
 	const IRegion2D panel = LobbyBoardRect( UIStyle::MENU_PANEL_LEFT, UIStyle::MENU_PANEL_TOP, UIStyle::MENU_PANEL_RIGHT,
 		UIStyle::MENU_PANEL_BOTTOM );
-	if (touch)
-	{
-		UIStyle::veil( 150 );
-		UIStyle::glass( panel, 216 );
-		UIStyle::frameTouch( panel, 240 );
-	}
-	else
-	{
-		UIStyle::glass( panel, 168 );
-		UIStyle::frameA( panel );
-	}
+	UIStyle::glass( panel, 168 );
+	UIStyle::frameA( panel );
 
 	// the title in 40 px bold spaced capitals from the content's 60, "Local network" after it, the lit rule.
-	// On a phone the row is 40 to 152 for the 48 dp name field, BACK at 60 to 300 with the title 24 after it, the
-	// rule at 166 (LanLobbyMenuTouch.wnd)
 	GameFont *titleFont = UIStyle::menuFont( UIStyle::MENU_TEXT_TITLE, TRUE );
-	const Int titleMiddle = LobbyBoardY( touch ? 96.0f : 70.0f );
-	const Int titleLeft = LobbyBoardX( touch ? 324.0f : 60.0f );
+	const Int titleMiddle = LobbyBoardY( 70.0f );
+	const Int titleLeft = LobbyBoardX( 60.0f );
 	const UnicodeString title = UIStyle::capitals( TheGameText->fetch( "GUI:LANLobby" ) );
 	const Int titleWidth = UIStyle::drawTracked( title, titleFont, titleLeft, titleMiddle - titleFont->height / 2,
 		UIStyle::INK, 4.0f );
 	LobbyDrawWords( 13, TheGameText->fetch( "GUI:LocalNetwork" ), 20, FALSE, titleLeft + titleWidth + UIStyle::px( 24.0f ),
 		titleMiddle + UIStyle::px( 4.0f ), UIStyle::MUTED );
-	// touch: the rule on the content's edges, inside the frame's sides as a sheet's bar rule
-	const Int ruleLeft = touch ? LobbyBoardX( (Real)UIStyle::ONLINE_LEFT ) : panel.lo.x;
-	const Int ruleRight = touch ? LobbyBoardX( (Real)UIStyle::ONLINE_RIGHT ) : panel.hi.x;
-	UIStyle::litLine( ruleLeft, LobbyBoardY( touch ? 166.0f : (Real)UIStyle::MENU_HEADER_RULE ), ruleRight - ruleLeft,
+	UIStyle::litLine( panel.lo.x, LobbyBoardY( (Real)UIStyle::MENU_HEADER_RULE ), panel.hi.x - panel.lo.x,
 		max( 1, UIStyle::px( 2.0f ) ), UIStyle::FRAME );
 	GameFont *label = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
 	const UnicodeString nameLabel = UIStyle::capitals( TheGameText->fetch( "GUI:LobbyPlayerName" ) );
@@ -662,17 +479,13 @@ static void drawLanPanel( GameWindow *window, WinInstanceData *instData )
 	else
 		count.format( TheGameText->fetch( "GUI:OnlineLobbyCountOpen" ), open );
 	// the heads stand 62 and 28 over their lists, wherever the master put them
-	if (touch)
-		drawLanTouchGameHead( count );
-	else
-		LobbyDrawGameHead( 132, TRUE, count, -1 );
-	LobbyDrawSection( TheGameText->fetch( "GUI:RoomChat" ), UnicodeString::TheEmptyString, UIStyle::ONLINE_LEFT, touch ? 548 : 454, 1310, 14 );
+	LobbyDrawGameHead( 132, count );
+	LobbyDrawSection( TheGameText->fetch( "GUI:RoomChat" ), UnicodeString::TheEmptyString, UIStyle::ONLINE_LEFT, 454, 1310, 14 );
 	count.format( u"%d", listboxPlayers ? GadgetListBoxGetNumEntries( listboxPlayers ) : 0 );
 	LobbyDrawSection( TheGameText->fetch( "GUI:Players" ), count, 1334, s_playersTop, 1860, 15 );
 
-	// a phone's foot has no room for the hint, and a tap on the list and JOIN GAME need none
 	const Int hintLeft = 684;
-	if (!LANbuttonPushed && !touch)
+	if (!LANbuttonPushed)
 		LobbyDrawWords( 12, TheGameText->fetch( s_joinLit ? "GUI:LobbyHintJoin" : "GUI:LobbyHintHost" ), UIStyle::MENU_TEXT_HINT, FALSE,
 			LobbyBoardX( (Real)hintLeft ), LobbyBoardY( 1002.0f ), UIStyle::MUTED );
 	(void)window;
@@ -682,14 +495,7 @@ static void drawLanPanel( GameWindow *window, WinInstanceData *instData )
 /// the players under the picked game, or the whole column while nothing is picked
 static void placeLanPlayers( Bool picked )
 {
-	// 32 over the foot's keys at 976; on a phone under the picked game's 596, 8 dp over the foot's keys
-	if (TouchUI_enabled())
-	{
-		s_playersTop = picked ? 606 : 180;
-		LobbyPlaceOnScreen( listboxPlayers, MenuBox::region( LobbyBoardX( 1334.0f ), LobbyBoardY( s_playersTop + 34.0f ),
-			LobbyBoardX( 1860.0f ), lanTouchKeysTop() - TouchUI_gap() ) );
-		return;
-	}
+	// 32 over the foot's keys at 976
 	s_playersTop = picked ? 752 : 130;
 	LobbyPlaceOnBoard( listboxPlayers, 1334, s_playersTop + 34, 1860, 944 );
 }
@@ -754,11 +560,6 @@ static void initLanLook( void )
 	LobbyMenuChat( listboxChatWindow, UIStyle::MENU_TEXT_LABEL + 2 );
 	LobbyMenuEntry( textEntryChat, UIStyle::MENU_TEXT_BODY, UIStyle::INK );
 	LobbyMenuEntry( textEntryPlayerName, UIStyle::MENU_TEXT_ROW_FIGURE, UIStyle::GOLD );
-	if (TouchUI_enabled() && textEntryPlayerName)
-	{
-		s_nameEntryDraw = textEntryPlayerName->winGetDrawFunc();
-		textEntryPlayerName->winSetDrawFunc( drawLanNameEntry );
-	}
 	GameWindow *keys[] = { buttonBack, buttonDirectConnect, buttonClear, buttonEmote };
 	for (Int k = 0; k < (Int)ARRAY_SIZE( keys ); ++k)
 		LobbyMenuKey( keys[ k ], FALSE );
@@ -809,18 +610,7 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 	listboxGames = TheWindowManager->winGetWindowFromId( NULL, listboxGamesID );
 	staticTextGameInfo = TheWindowManager->winGetWindowFromId( NULL, staticTextGameInfoID );
 	listboxPlayers->winSetTooltipFunc(playerTooltip);
-	// the chat is prose: its lines keep the font's height, not a list's 56 dp touch rows
-	if (TouchUI_enabled() && listboxChatWindow)
-		GadgetListBoxSetMinRowHeight( listboxChatWindow, 0 );
-	// touch: the board spread over the safe area, the foot one row; before the picked game's window takes its place
-	LobbySpreadBoard( TouchUI_enabled() );
-	if (TouchUI_enabled())
-	{
-		LobbySpreadWindows( TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "LanLobbyMenu.wnd:GadgetParent" ) ) );
-		placeLanTouchFoot();
-	}
 	initLanLook();
-	makeMissionsKey();
 
 	// Show Menu
 	layout->hide( FALSE );
@@ -850,16 +640,13 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 			IPlist = IPlist->getNext();
 		}
 		*/
-		DEBUG_ASSERTCRASH(IPlist, ("No IP addresses found!"));
-		if (!IPlist)
-		{
-			/// @todo: display error and exit lan lobby if no IPs are found
-		}
-
 		//UnicodeString str;
 		//str.format(L"Local IP chosen: %hs", IPlist->getIPstring().str());
 		//GadgetListBoxAddEntryText(listboxChatWindow, str, chatSystemColor, -1, 0);
-		IP = IPlist->getIP();
+		if (IPlist)
+			IP = IPlist->getIP();
+		else
+			DEBUG_LOG(("LAN lobby: this machine has no network address\n"));
 	}
 	else
 	{
@@ -876,7 +663,8 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 
 	// TheLAN->init() sets us to be in a LAN menu screen automatically.
 	TheLAN->init();
-	if (TheLAN->SetLocalIP(IP) == FALSE) {
+	// No address to stand on is no network: the lobby says so and closes, as it does for a socket that will not open
+	if (IP == 0 || TheLAN->SetLocalIP(IP) == FALSE) {
 		LANSocketErrorDetected = TRUE;
 	}
 
@@ -890,10 +678,6 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 		defaultName.translate( TheGlobalData->m_lanPlayerName );
 	else
 		defaultName = prefs.getUserName();
-	// touch: a name past the protocol's 12 letters reads cut with the ellipsis, as the field and the players' list show it
-	s_lanWholeName = defaultName;
-	if (TouchUI_enabled())
-		defaultName = LobbyCutName( defaultName, g_lanPlayerNameLength );
 	while (defaultName.getLength() > g_lanPlayerNameLength)
 		defaultName.removeLastChar();
 	GadgetTextEntrySetText( textEntryPlayerName, defaultName);
@@ -970,12 +754,6 @@ static void shutdownComplete( WindowLayout *layout )
 	// hide the layout; the panel drew through the fade, so its words go only now
 	layout->hide( TRUE );
 	LobbyFreeText();
-	if (s_nameWhole)
-	{
-		TheDisplayStringManager->freeDisplayString( s_nameWhole );
-		s_nameWhole = NULL;
-	}
-	LobbySpreadBoard( FALSE );		// the next screen's lists stand on the board again
 
 	// our shutdown is complete
 	TheShell->shutdownComplete( layout, (LANnextScreen != NULL) );
@@ -999,10 +777,7 @@ void LanLobbyMenuShutdown( WindowLayout *layout, void *userData )
 	if (TheGlobalData->m_lanPlayerName.isEmpty())
 	{
 		LANPreferences prefs;
-		// touch: the field's cut name is kept whole, so the next visit still knows all of it
 		UnicodeString name = GadgetTextEntryGetText( textEntryPlayerName );
-		if (TouchUI_enabled() && name.compare( LobbyCutName( s_lanWholeName, g_lanPlayerNameLength ) ) == 0)
-			name = s_lanWholeName;
 		prefs["UserName"] = UnicodeStringToQuotedPrintable(name);
 		prefs.write();
 	}
@@ -1044,6 +819,18 @@ void LanLobbyMenuShutdown( WindowLayout *layout, void *userData )
 }  // LanLobbyMenuShutdown
 
 
+void LanLobby_sayNoNetwork( void )
+{
+	LANSocketErrorDetected = FALSE;
+	DEBUG_LOG(("SOCKET ERROR!  BAILING!\n"));
+	UnicodeString text = TheGameText->fetch( "GUI:SocketError" );
+	// The socket opened, but the system put it on another adapter than the LAN IP chosen (issue 146).
+	const UnsignedInt redirectedIP = TheLAN->GetRedirectedIP();
+	if (redirectedIP)
+		text.format( TheGameText->fetch( "GUI:SocketRedirected" ).str(), LanAddressWords( TheLAN->GetLocalIP() ).str(), LanAddressWords( redirectedIP ).str() );
+	MessageBoxOk( TheGameText->fetch( "GUI:NetworkError" ), text, NULL );
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Lan Lobby menu update method */
 //-------------------------------------------------------------------------------------------------
@@ -1075,21 +862,7 @@ void LanLobbyMenuUpdate( WindowLayout * layout, void *userData)
 		syncLanPicked();
 
 	if (LANSocketErrorDetected == TRUE) {
-		LANSocketErrorDetected = FALSE;
-		DEBUG_LOG(("SOCKET ERROR!  BAILING!\n"));
-		// The socket opened, but the system put it on another adapter than the LAN IP chosen (issue 146).
-		const UnsignedInt redirectedIP = TheLAN->GetRedirectedIP();
-		if (redirectedIP)
-		{
-			const UnsignedInt askedIP = TheLAN->GetLocalIP();
-			UnicodeString asked, bound, text;
-			asked.format(u"%d.%d.%d.%d", askedIP >> 24, (askedIP >> 16) & 0xff, (askedIP >> 8) & 0xff, askedIP & 0xff);
-			bound.format(u"%d.%d.%d.%d", redirectedIP >> 24, (redirectedIP >> 16) & 0xff, (redirectedIP >> 8) & 0xff, redirectedIP & 0xff);
-			text.format(TheGameText->fetch("GUI:SocketRedirected").str(), asked.str(), bound.str());
-			MessageBoxOk(TheGameText->fetch("GUI:NetworkError"), text, NULL);
-		}
-		else
-			MessageBoxOk(TheGameText->fetch("GUI:NetworkError"), TheGameText->fetch("GUI:SocketError"), NULL);
+		LanLobby_sayNoNetwork();
 
 		// we have a socket problem, back out to the main menu.
 		TheWindowManager->winSendSystemMsg(buttonBack->winGetParent(), GBM_SELECTED,
@@ -1248,10 +1021,6 @@ WindowMsgHandledType LanLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 					AskGameMode( hostRoom, FALSE );
 
 				}//else if ( controlID == buttonHostID )
-				else if ( buttonMissions && controlID == buttonMissions->winGetWindowId() )
-				{
-					OpenLanMissionPicker( hostCoopRoom );
-				}
 				else if ( controlID == buttonClearID )
 				{
 					GadgetTextEntrySetText(textEntryPlayerName, UnicodeString::TheEmptyString);
@@ -1315,30 +1084,7 @@ WindowMsgHandledType LanLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				if ( controlID == textEntryPlayerNameID )
 				{
-					// grab the user's name
-					txtInput.set(GadgetTextEntryGetText( textEntryPlayerName ));
-
-					// Clean up the text (remove leading/trailing chars, etc)
-					const WideChar *c = txtInput.str();
-					while (c && (WideCharIsSpace(*c)))
-						c++;
-
-					if (c)
-						txtInput = UnicodeString(c);
-					else
-						txtInput = UnicodeString::TheEmptyString;
-
-					while (txtInput.getLength() > g_lanPlayerNameLength)
-						txtInput.removeLastChar();
-					
-					if (!txtInput.isEmpty() && txtInput.getCharAt(txtInput.getLength()-1) == u',')
-						txtInput.removeLastChar(); // we use , for strtok's so we can't allow them in names.  :(
-
-					if (!txtInput.isEmpty() && txtInput.getCharAt(txtInput.getLength()-1) == u':')
-						txtInput.removeLastChar(); // we use : for strtok's so we can't allow them in names.  :(
-
-					if (!txtInput.isEmpty() && txtInput.getCharAt(txtInput.getLength()-1) == u';')
-						txtInput.removeLastChar(); // we use ; for strtok's so we can't allow them in names.  :(
+					txtInput = LanNameTyped(GadgetTextEntryGetText( textEntryPlayerName ));
 
 					// send it over the network
 					if (!txtInput.isEmpty())
@@ -1414,30 +1160,23 @@ WindowMsgHandledType LanLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 	 controls pressed the way a click presses them, so the lobby keeps every rule it has. */
 Bool LanLobby_isUp( void )
 {
-	WindowLayout *top = TheShell ? TheShell->top() : NULL;
-	if (top == NULL || TheLAN == NULL || LANbuttonPushed || LANisShuttingDown || parentLanLobby == NULL)
-		return FALSE;
-	AsciiString name = top->getFilename();
-	name.toLower();
-	return strstr( name.str(), "lanlobbymenu.wnd" ) != NULL && TheLAN->GetMyGame() == NULL;
+	return soloLanListUp();
 }
 
 /// Create Game answered Classic: the mode question's answer goes straight to the call it makes
 void LanLobby_host( void )
 {
-	hostRoom( HOST_MODE_CLASSIC );
+	soloLanHost( HOST_MODE_CLASSIC );
 }
 
-/// the name box typed into and left, which sends the cleaned name out (GEM_UPDATE_TEXT above)
+/// the name box typed into and left
 void LanLobby_setName( const UnicodeString &name )
 {
-	GadgetTextEntrySetText( textEntryPlayerName, name );
-	TheWindowManager->winSendSystemMsg( textEntryPlayerName->winGetOwner(), GEM_UPDATE_TEXT,
-																			(WindowMsgData)textEntryPlayerName, 0 );
+	soloLanSetName( name );
 }
 
 /// Back: to the main menu
 void LanLobby_back( void )
 {
-	TheWindowManager->winSendSystemMsg( buttonBack->winGetOwner(), GBM_SELECTED, (WindowMsgData)buttonBack, buttonBackID );
+	soloGo( UIStyle::SOLO_TAB_HOME );
 }
