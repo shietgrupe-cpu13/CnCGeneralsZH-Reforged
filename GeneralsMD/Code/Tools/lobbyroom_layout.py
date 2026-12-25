@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""online_layout.py's tools for finding, placing and clearing a master's windows.
+"""What online_layout.py and lanlobby_layout.py share: finding, placing and clearing a master's windows.
 
-The rooms themselves have no script any more: the code draws them (SoloSkirmish.cpp, RoomPanel.cpp).
+The rooms themselves have no script any more.  A desktop's skirmish and LAN rooms are drawn by the code
+(SoloSkirmish.cpp, RoomPanel.cpp), and the phone's masters, SkirmishGameOptionsMenuTouch.wnd,
+LanGameOptionsMenuTouch.wnd and their two map pickers, are edited by hand.
 """
 
 from wndlayout import clone

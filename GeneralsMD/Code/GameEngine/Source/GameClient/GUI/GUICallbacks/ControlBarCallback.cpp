@@ -54,6 +54,7 @@
 #include "GameClient/LanguageFilter.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ObserverCamera.h"
+#include "GameClient/TouchControls.h"
 
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"

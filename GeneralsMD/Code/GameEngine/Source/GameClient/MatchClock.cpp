@@ -37,6 +37,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Image.h"
 #include "GameClient/PlayerColorScheme.h"
+#include "GameClient/TouchUI.h"
 #include "GameLogic/ApocalypseDirector.h"
 #include "GameLogic/DayNightCycle.h"
 #include "GameLogic/GameLogic.h"

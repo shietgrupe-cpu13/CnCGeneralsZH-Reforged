@@ -22,6 +22,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/TouchControls.h"
 #include "GameClient/UIStyle.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
@@ -72,7 +73,7 @@ static UnicodeString buttonName( const CommandButton *command )
 		return command->getThingTemplate()->getDisplayName();
 	if( command->getUpgradeTemplate() != NULL )
 		return TheGameText->fetch( command->getUpgradeTemplate()->getDisplayNameLabel() );
-	return ControlBar_withoutHotkey( TheGameText->fetch( command->getTextLabel() ) );
+	return TouchControls_withoutHotkey( TheGameText->fetch( command->getTextLabel() ) );
 }
 
 static UnicodeString superweaponName( const HudCall &call, const Player *sender )

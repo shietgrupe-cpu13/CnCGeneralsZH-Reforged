@@ -118,6 +118,7 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/ChallengeGenerals.h"
 #include "GameClient/UIStyle.h"
+#include "GameClient/TouchUI.h"
 #include "GameClient/OnlineHome.h"
 #include "GameClient/OnlinePass.h"
 #include "GameClient/OnlinePlay.h"
@@ -171,6 +172,7 @@ std::string LastReplayFileName;
 static Bool canSaveReplay = FALSE;
 static Bool s_chatWindows = FALSE;		///< the match has a chat, which the Summary's foot shows while it is open
 static Bool s_chatLine = FALSE;				///< and a line to type in (online keeps its chat line hidden)
+static Int s_rowKeys = 1;							///< the keys on the key row, the panel's chat key counted
 extern void PopupReplayUpdate(WindowLayout *layout, void *userData);
 // the summary and graphs panel that replaces the layout's score table, ScoreScreenGraphs.cpp
 extern void ScoreScreenGraphsInit( GameWindow *backdrop );
@@ -187,6 +189,7 @@ extern void ScoreScreenGraphsShutdown( void );
 extern Bool ScoreScreenGraphsSummaryOpen( void );
 extern void ScoreScreenGraphsSubtitle( const char *key );
 extern void ScoreScreenGraphsPlain( const UnicodeString &mission );
+extern Bool ScoreScreenGraphsTouchBoard( EndScreen::TouchBoard &board );
 
 void initSinglePlayer( void );
 void finishSinglePlayerInit( void );
@@ -348,10 +351,25 @@ static void cardSize( Int which, Int &width, Int &height )
 		s_cardText[ which ]->getSize( &width, &height );
 }
 
-/// a length the card was drawn to at 1080 on this screen
+/// a layout's points as pixels on the 1080 board: the 800x600 layouts stretched to 1080 lines
+static const Real POINTS_TO_BOARD = 1080.0f / 600.0f;
+
+/// a length the card was drawn to at 1080 on this screen: UIStyle::px, or on a phone that many touch-board units
 static Int cardPx( Real at1080 )
 {
+	EndScreen::TouchBoard board;
+	if( ScoreScreenGraphsTouchBoard( board ) )
+		return REAL_TO_INT_FLOOR( at1080 * board.unit + 0.5f );
 	return UIStyle::px( at1080 );
+}
+
+/// the card's face at a layout's points: desktop, or on a phone Arial at that size in touch units
+static GameFont *cardFont( Int points, Bool bold, GameFont *desktop )
+{
+	EndScreen::TouchBoard board;
+	if( ScoreScreenGraphsTouchBoard( board ) )
+		return TouchUI_font( (Real)points * POINTS_TO_BOARD * EndScreen::TOUCH_UNIT_DP, bold );
+	return desktop;
 }
 
 /* The AI verdict on this match, by its id: the match still live as the screen opened (a quit, whose result
@@ -459,12 +477,14 @@ static Real cardTierStart( const RatingFacts &facts, UIStyle::RatingTier tier )
 static void buildRatingCard( const RatingFacts &facts, Bool narrow )
 {
 	freeCardText( CARD_HEADING, CARD_TEXT_COUNT );
-	GameFont *body = UIStyle::font( UIStyle::TEXT_BODY );
+	GameFont *body = cardFont( UIStyle::TEXT_BODY, FALSE, UIStyle::font( UIStyle::TEXT_BODY ) );
 	setCardText( CARD_HEADING, TheGameText->fetch( s_card == SCORE_CARD_AI ? "GUI:OnlineAIRatingLabel" : "GUI:OnlineLadderRatingLabel" ),
-		UIStyle::sectionFont() );
+		cardFont( UIStyle::TEXT_HEADING, TRUE, UIStyle::sectionFont() ) );
 	Int width = 0, height = 0;
 	s_cardWindow->winGetSize( &width, &height );
-	s_cardNarrow = narrow;
+	EndScreen::TouchBoard board;
+	const Bool touch = ScoreScreenGraphsTouchBoard( board );
+	s_cardNarrow = narrow && !touch;
 	const Int pad = cardPx( cardPad() );
 	s_cardPortrait = NULL;
 	if( facts.shown )
@@ -476,17 +496,17 @@ static void buildRatingCard( const RatingFacts &facts, Bool narrow )
 		{
 			if( !s_cardNarrow )
 			{
-				setCardText( CARD_OLD, cardRatingText( facts, facts.before ), UIStyle::titleFont( UIStyle::TEXT_TITLE ) );
+				setCardText( CARD_OLD, cardRatingText( facts, facts.before ), cardFont( UIStyle::TEXT_TITLE, TRUE, UIStyle::titleFont( UIStyle::TEXT_TITLE ) ) );
 				static const WideChar ARROW[] = { 0x2192, 0 };		// as a code unit: the sources build without /utf-8
-				setCardText( CARD_ARROW, UnicodeString( ARROW ), UIStyle::font( UIStyle::TEXT_HEADING ) );
+				setCardText( CARD_ARROW, UnicodeString( ARROW ), cardFont( UIStyle::TEXT_HEADING, FALSE, UIStyle::font( UIStyle::TEXT_HEADING ) ) );
 			}
 			setCardText( CARD_CHANGE, cardRatingText( facts, facts.after - facts.before, TRUE ),
-				UIStyle::font( UIStyle::TEXT_STRONG, TRUE ) );
+				cardFont( UIStyle::TEXT_STRONG, TRUE, UIStyle::font( UIStyle::TEXT_STRONG, TRUE ) ) );
 			// a defeat's change is MUTED, as its verdict is
 			s_cardChangeColor = s_cardWon ? UIStyle::changeColor( facts.after - facts.before ) : UIStyle::MUTED;
 		}
 		const Int newest = s_cardNarrow ? UIStyle::TEXT_TITLE : UIStyle::TEXT_DISPLAY;
-		setCardText( CARD_NEW, cardRatingText( facts, facts.after ), UIStyle::titleFont( newest ) );
+		setCardText( CARD_NEW, cardRatingText( facts, facts.after ), cardFont( newest, TRUE, UIStyle::titleFont( newest ) ) );
 		setCardText( CARD_TIER, OnlineTierName( AsciiString( UIStyle::tierKey( tier ) ) ), body );
 
 		// the next tier at the card's right, as far left as the numbers leave room, or under them on a narrow
@@ -499,12 +519,12 @@ static void buildRatingCard( const RatingFacts &facts, Bool narrow )
 			if( s_cardText[ each ] )
 				numbersRight += w + cardPx( 16.0f );
 		}
-		if( !narrow && numbersRight > width - pad )
+		if( !narrow && !touch && numbersRight > width - pad )
 		{
 			buildRatingCard( facts, TRUE );		// five keys under it leave the wide numbers no room
 			return;
 		}
-		const Int nextMost = UIStyle::tallPx( 436.0f );
+		const Int nextMost = touch ? cardPx( 436.0f ) : UIStyle::tallPx( 436.0f );
 		const Int nextRoom = min( nextMost, width - pad - numbersRight );
 		if( tier != UIStyle::TIER_UNRANKED && tier + 1 < UIStyle::TIER_COUNT && nextRoom > 0 )
 		{
@@ -678,7 +698,9 @@ static void updateRatingCard( void )
 
 static void drawXpStrip( GameWindow *window, WinInstanceData * )
 {
-	onlineXpStrip( window );
+	EndScreen::TouchBoard board;
+	ScoreScreenGraphsTouchBoard( board );
+	onlineXpStrip( window, board.unit );
 }
 
 /// the XP of this match, which the server sends once every report is in: nothing stands for it until then, nor for none
@@ -956,6 +978,7 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	textEntryChat = TheWindowManager->winGetWindowFromId( parent, textEntryChatID );
 	buttonEmote = TheWindowManager->winGetWindowFromId( parent,buttonEmoteID  );
 	listboxChatWindowScoreScreen = TheWindowManager->winGetWindowFromId( parent, listboxChatWindowScoreScreenID );
+	GadgetListBoxSetMinRowHeight( listboxChatWindowScoreScreen, 0 );		// the chat log keeps text-height rows
 
 //	buttonRehost = TheWindowManager->winGetWindowFromId( parent, buttonRehostID );
 	chatBoxBorder = TheWindowManager->winGetWindowFromId( parent, chatBoxBorderID );
@@ -2873,7 +2896,8 @@ static void hideScoreTable( void )
 	}
 }
 
-/** A window on the 1920x1080 board from x0,y0 to x1,y1, wherever its parent stands. */
+/** A window on the 1920x1080 board from x0,y0 to x1,y1, wherever its parent stands; on a phone the
+	* board is the panel's touch board (EndScreen::touchBoard) and the numbers are its units. */
 static void placeOnBoard( GameWindow *win, Real x0, Real y0, Real x1, Real y1 )
 {
 	if( win == NULL )
@@ -2881,31 +2905,53 @@ static void placeOnBoard( GameWindow *win, Real x0, Real y0, Real x1, Real y1 )
 	Int parentX = 0, parentY = 0;
 	if( win->winGetParent() )
 		win->winGetParent()->winGetScreenPosition( &parentX, &parentY );
+	EndScreen::TouchBoard board;
+	if( ScoreScreenGraphsTouchBoard( board ) )
+	{
+		const Int left = REAL_TO_INT_FLOOR( x0 * board.unit + 0.5f ), top = REAL_TO_INT_FLOOR( y0 * board.unit + 0.5f );
+		win->winSetPosition( left - parentX, top - parentY );
+		win->winSetSize( REAL_TO_INT_FLOOR( x1 * board.unit + 0.5f ) - left, REAL_TO_INT_FLOOR( y1 * board.unit + 0.5f ) - top );
+		return;
+	}
 	win->winSetPosition( UIStyle::boardX( x0 ) - parentX, UIStyle::boardY( y0 ) - parentY );
 	win->winSetSize( UIStyle::px( x1 - x0 ), UIStyle::px( y1 - y0 ) );
 }
 
 /** Frame A's key row (EndScreen::keyRect), right to left: the one lit key (Continue where it shows,
 	* else the way out), then the way out, the online card's Ladder or Quick Match, Save Replay.  The
-	* panel's chat key takes the next place.  Returns how many keys stand on the row. */
+	* panel's chat key takes the next place.  Returns how many keys stand on the row.  A phone's row is
+	* EndScreen::touchKeyRect's: the lit key at the right under the thumb, the rest from the left. */
 static Int placeButtonRow( void )
 {
 	GameWindow *keys[] = { buttonContinue, buttonOk, buttonBuddies, TheWindowManager->winGetWindowFromId( parent, buttonSaveReplayID ) };
-	Int shown = s_chatWindows ? 1 : 0;		// the panel's chat key shares the row
+	EndScreen::TouchBoard board;
+	const Bool touch = ScoreScreenGraphsTouchBoard( board );
+	Int shown = s_chatWindows ? 1 : 0;		// the panel's chat key shares the phone's row
 	for( Int each = 0; each < ARRAY_SIZE( keys ); ++each )
 	{
 		if( keys[ each ] && !keys[ each ]->winIsHidden() )
 			shown++;
 	}
+	s_rowKeys = shown;
 	Int placed = 0;
 	for( Int each = 0; each < ARRAY_SIZE( keys ); ++each )
 	{
 		if( keys[ each ] == NULL || keys[ each ]->winIsHidden() )
 			continue;
 		Int x0, x1;
-		EndScreen::keyRect( placed, x0, x1, shown );
-		placeOnBoard( keys[ each ], (Real)x0, (Real)EndScreen::KEYS_TOP, (Real)x1, (Real)EndScreen::KEYS_BOTTOM );
+		if( touch )
+		{
+			EndScreen::touchKeyRect( board, placed, shown, x0, x1 );
+			placeOnBoard( keys[ each ], (Real)x0, (Real)board.keysTop, (Real)x1, (Real)board.keysBottom );
+		}
+		else
+		{
+			EndScreen::keyRect( placed, x0, x1, shown );
+			placeOnBoard( keys[ each ], (Real)x0, (Real)EndScreen::KEYS_TOP, (Real)x1, (Real)EndScreen::KEYS_BOTTOM );
+		}
 		UIStyle::setMenuKey( keys[ each ], placed == 0 );
+		if( touch )
+			keys[ each ]->winSetFont( TouchUI_font( UIStyle::MENU_TEXT_KEY * EndScreen::TOUCH_UNIT_DP, TRUE ) );
 		placed++;
 	}
 	return placed;
@@ -2935,10 +2981,24 @@ static void placeFoot( void )
 		ScoreScreenGraphsXpStripArea( left, top, right, bottom );
 		placeOnBoard( s_xpStrip, left, top, right, bottom );
 	}
-	const Real entryHeight = 34.0f;
-	const Real emoteWidth = 130.0f;
-	const Real gap = 10.0f;
-	if( staticTextGameSaved )
+	// a phone's line to type in and its emote key are a finger tall, the key a secondary key wide
+	EndScreen::TouchBoard board;
+	const Bool touch = ScoreScreenGraphsTouchBoard( board );
+	const Real entryHeight = touch ? (Real)EndScreen::TOUCH_TARGET : 34.0f;
+	const Real emoteWidth = touch ? (Real)EndScreen::TOUCH_KEY_SECONDARY : 130.0f;
+	const Real gap = touch ? (Real)EndScreen::TOUCH_GAP : 10.0f;
+	if( staticTextGameSaved && touch )
+	{
+		// a phone's pages share the screen: the line stands on the key row between the keys, on every page
+		Int left = board.left, right, lastLeft, primaryRight;
+		if( s_rowKeys > 1 )
+			EndScreen::touchKeyRect( board, s_rowKeys - 1, s_rowKeys, lastLeft, left );
+		EndScreen::touchKeyRect( board, 0, s_rowKeys, right, primaryRight );
+		placeOnBoard( staticTextGameSaved, (Real)( left + EndScreen::TOUCH_GAP ), (Real)board.keysTop, (Real)( right - EndScreen::TOUCH_GAP ),
+			(Real)board.keysBottom );
+		staticTextGameSaved->winSetFont( TouchUI_font( TOUCH_TEXT_BODY_DP ) );
+	}
+	else if( staticTextGameSaved )
 		placeOnBoard( staticTextGameSaved, x0, y0, x1, y0 + 40.0f );
 	if( !s_chatWindows )
 		return;
@@ -2955,6 +3015,8 @@ static void placeFoot( void )
 		placeOnBoard( textEntryChat, x0, entryTop, x1 - emoteWidth - gap, y1 );
 		placeOnBoard( buttonEmote, x1 - emoteWidth, entryTop, x1, y1 );
 		UIStyle::setMenuKey( buttonEmote, FALSE );
+		if( touch )
+			buttonEmote->winSetFont( TouchUI_font( UIStyle::MENU_TEXT_KEY * EndScreen::TOUCH_UNIT_DP, TRUE ) );
 	}
 }
 

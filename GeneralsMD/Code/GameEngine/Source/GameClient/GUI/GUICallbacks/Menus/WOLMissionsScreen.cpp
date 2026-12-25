@@ -51,6 +51,7 @@
 #include "GameClient/OnlineProfilePage.h"
 #include "GameClient/OnlineRoom.h"
 #include "GameClient/Shell.h"
+#include "GameClient/TouchUI.h"
 #include "GameClient/WindowLayout.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/GameSpyOverlay.h"
@@ -65,6 +66,8 @@
 #include "Lib/Clock.h"
 
 using namespace OnlineWords;
+
+static const Real TOUCH_SCALE = 1.5f;
 
 static const char *nextScreen = NULL;
 static GameWindow *s_parent = NULL;
@@ -102,9 +105,9 @@ static void seatPartner( MissionSeat &seat )
 
 static MissionsFacts readFacts( void )
 {
-	enum { ROWS_FOOT = 968 };		// over the chat line
+	enum { ROWS_FOOT = 968 };		// over the chat line, which a phone goes without
 	MissionsFacts facts;
-	facts.rowsFoot = ROWS_FOOT;
+	facts.rowsFoot = TouchUI_enabled() ? (Int)PLAY_BOTTOM : (Int)ROWS_FOOT;
 	if (onlineRoomIsCoop())
 		onlineRoomMission( facts );
 	else
@@ -413,8 +416,8 @@ static void drawFriend( const OnlineBoard &board, const OnlineFriend &row, Real 
 
 static void drawFriends( const OnlineBoard &board, Real right, Real top, Real foot )
 {
-	enum { HEAD_AT = 16, ROWS_AT = 32, TALL = 40, PITCH = 44 };
-	const Int tall = TALL, pitch = PITCH;
+	enum { HEAD_AT = 16, ROWS_AT = 32, TALL = 40, PITCH = 44, TOUCH_TALL = 52, TOUCH_PITCH = 58 };
+	const Int tall = TouchUI_enabled() ? TOUCH_TALL : TALL, pitch = TouchUI_enabled() ? TOUCH_PITCH : PITCH;
 	std::vector<OnlineFriend> friends, here;
 	OnlineGetFriends( friends );
 	for (size_t i = 0; i < friends.size(); ++i)
@@ -433,11 +436,11 @@ static void drawFriends( const OnlineBoard &board, Real right, Real top, Real fo
 /// LEAVE ROOM over START, and over it whoever may still be called
 static void drawUnderSeats( const OnlineBoard &board, Real right, Real top, Real foot )
 {
-	enum { LEAVE_TALL = 36, LEAVE_GAP = 12 };
+	enum { LEAVE_TALL = 36, TOUCH_LEAVE_TALL = 52, LEAVE_GAP = 12 };
 	foot = min( foot, homeUnits( homeRect( 0, onlinePlayColumnFoot(), 0, 0 ).lo.y - board.zero.lo.y ) );
 	if (onlineRoomIsCoop())
 	{
-		const Int tall = LEAVE_TALL;
+		const Int tall = TouchUI_enabled() ? TOUCH_LEAVE_TALL : LEAVE_TALL;
 		homeRedKey( board.pane, board.at( 0, foot - tall, right, foot ), UIStyle::capitals( TheGameText->fetch( "GUI:RoomLeave" ) ), UnicodeString::TheEmptyString,
 			TRUE, pressLeave, 0, HOME_TAB_TEXT );
 		foot -= tall + LEAVE_GAP;
@@ -455,7 +458,7 @@ static const MissionsActions ACTIONS = { won, openMissions, onlineRoomPickMissio
 static void drawPage( GameWindow *pane, WinInstanceData *instData )
 {
 	homePaneBegin( pane );
-	homeStandOn( TRUE );
+	homeStandOn( TRUE, TOUCH_SCALE );
 	homeHead( FALSE );
 	missionsPageDraw( pane, readFacts() );
 	homeStandOn( FALSE );
@@ -535,7 +538,8 @@ void WOLMissionsScreenInit( WindowLayout *layout, void *userData )
 	page.menuBoard = TRUE;
 	page.leave = leaveTo;
 	page.busy = isWaiting;
-	page.chatAt( 440, 980, 1410, 1028 );
+	if (!TouchUI_enabled())
+		page.chatAt( 440, 980, 1410, 1028 );
 	onlinePlayAttach( page );
 	setKey();
 

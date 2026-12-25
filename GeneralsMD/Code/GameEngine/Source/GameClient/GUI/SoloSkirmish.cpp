@@ -28,6 +28,7 @@
 #include "Common/BattleHonors.h"
 #include "Common/SkirmishBattleHonors.h"
 #include "GameClient/Display.h"
+#include "GameClient/FactionPicker.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/GameText.h"
 #include "GameClient/LoadScreen.h"
@@ -502,6 +503,8 @@ void SoloSkirmishInit( WindowLayout *layout, void * )
 	page.escape = escapePage;
 	soloOpen( layout, page );
 	roomPanelOpen( soloParent(), &ACTIONS );
+	if (FactionPickerIsDue())
+		roomPanelShowSeat( 0 );
 }
 
 void SoloSkirmishUpdate( WindowLayout *layout, void * )

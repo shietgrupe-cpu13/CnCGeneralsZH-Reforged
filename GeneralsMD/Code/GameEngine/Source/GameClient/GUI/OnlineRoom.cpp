@@ -53,6 +53,7 @@
 #include "GameClient/RoomPanel.h"
 #include "GameClient/Shell.h"
 #include "GameClient/TankSkin.h"
+#include "GameClient/TouchUI.h"
 #include "GameClient/UIStyle.h"
 #include "GameLogic/AodDirector.h"
 #include "GameLogic/DeathmatchDirector.h"
@@ -768,7 +769,7 @@ static void writeToSeat( Int seat )
 			FriendsOpenBox( account );
 			return;
 		}
-	roomPanelEscape();		// an open card covers the line
+	roomPanelEscape();		// a phone's card covers the line
 	onlineChatStand( ONLINE_CHAT_BY_ROOM );
 	onlineChatShow( ONLINE_CHAT_ROOM );
 }
@@ -816,7 +817,7 @@ static void showBar( void )
 	facts.seatOpen = seatOpen();
 	facts.keyLive = facts.seatOpen && !s_startHeld;
 	roomPanelTick( facts );
-	onlineChatStand( ONLINE_CHAT_BY_ROOM );
+	onlineChatStand( TouchUI_enabled() && roomPanelBusy() ? ONLINE_CHAT_AWAY : ONLINE_CHAT_BY_ROOM );
 }
 
 void onlineRoomShow( void )
@@ -830,8 +831,9 @@ void onlineRoomShow( void )
 	}
 	roomPanelOpen( s_parent, &ACTIONS );
 	showBar();
-	TheWindowManager->winSetFocus( s_parent );
-	onlineChatShow( ONLINE_CHAT_ROOM );
+	TheWindowManager->winSetFocus( s_parent );		// a phone's chat stays shut, and Back is still the bar's
+	if (!TouchUI_enabled())
+		onlineChatShow( ONLINE_CHAT_ROOM );
 }
 
 Bool onlineRoomEscape( void )
