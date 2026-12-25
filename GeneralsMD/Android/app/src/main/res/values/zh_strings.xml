@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="zh_app_name" translatable="false">Zero Hour Reforged</string>
+    <string name="zh_app_name" translatable="false">ZH Reforged Classic</string>
 
     <!-- The first-run screen: the game files from the PC launcher, or a folder -->
     <string name="zh_files_title">GAME FILES</string>
@@ -106,4 +106,8 @@
     <string name="zh_logs_body">Logs and settings as one zip</string>
     <string name="zh_logs_share">SHARE</string>
     <string name="zh_logs_failed">No logs to share</string>
+
+    <!-- Credits shown at the bottom of the launcher home screen -->
+    <string name="zh_credits_title">CREDITS</string>
+    <string name="zh_credits_body">Mobile Classic Android fork by shietgrupe-cpu13\nEngine: Zero Hour Reforged by Olcay Seygan &amp; POSIX port by İlyas Akın\nClassic Touch controls: MYSOREZ (GeneralsZH-Android-Port)\nBased on C&amp;C Generals: Zero Hour (EA)</string>
 </resources>

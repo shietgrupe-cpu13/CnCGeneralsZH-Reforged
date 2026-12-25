@@ -224,8 +224,10 @@ echo "[android] packing the APK (Gradle; its first run downloads Gradle and the 
   || fail "Gradle failed."
 apk=$(ls "$project"/app/build/outputs/apk/debug/*.apk 2>/dev/null | head -n 1)
 [ -n "$apk" ] || fail "Gradle made no APK."
-cp -f "$apk" "$BUILD/ZeroHourReforged.apk"
-echo "[android] done: $BUILD/ZeroHourReforged.apk ($(du -h "$BUILD/ZeroHourReforged.apk" | cut -f1))"
+APK_NAME="${ZH_ANDROID_APK_NAME:-ZeroHourReforged-MobileClassic-v${VERSION_NAME}.apk}"
+rm -f "$BUILD"/*.apk
+cp -f "$apk" "$BUILD/$APK_NAME"
+echo "[android] done: $BUILD/$APK_NAME ($(du -h "$BUILD/$APK_NAME" | cut -f1))"
 echo "[android] The game files reach the phone on its first run: the PC launcher's Send to phone, or a folder."
 echo "[android] By hand, in /sdcard/Android/data/$APP_ID/files/: Zero Hour's *.big, the original Generals'"
 echo "[android] *.big in ZH_Generals/, and $BUILD/overlay as overlay/."

@@ -88,4 +88,11 @@
     <string name="zh_logs_body">Günlükler ve ayarlar tek zip</string>
     <string name="zh_logs_share">PAYLAŞ</string>
     <string name="zh_logs_failed">Paylaşılacak günlük yok</string>
+
+    <string name="zh_storage_title">DOSYALARINIZ</string>
+    <string name="zh_storage_body">Oyun verileri, modlar, ayarlar ve kayıtlar Documents/ZhReforged içinde saklanır</string>
+    <string name="zh_storage_grant">İZİN VER</string>
+
+    <string name="zh_credits_title">EMEĞİ GEÇENLER</string>
+    <string name="zh_credits_body">Mobile Classic Android sürümü: shietgrupe-cpu13\nMotor: Zero Hour Reforged (Olcay Seygan) &amp; POSIX portu (İlyas Akın)\nKlasik Dokunmatik kontroller: MYSOREZ (GeneralsZH-Android-Port)\nC&amp;C Generals: Zero Hour (EA) tabanlıdır</string>
 </resources>

@@ -533,6 +533,8 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
         if (!ZeroHourActivity.documentsAllowed())
             blocks.addView(homeBlock(getString(R.string.zh_storage_title), getString(R.string.zh_storage_body), null,
                 getString(R.string.zh_storage_grant), false, this::askDocuments), homeRow());
+
+        blocks.addView(creditsBlock(), homeRow());
     }
 
     /** Opens Android's All files access screen for this app, where the player flips the switch. */
@@ -702,6 +704,19 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
         block.addView(top);
         if (extra != null)
             block.addView(extra, row(ViewGroup.LayoutParams.MATCH_PARENT, Look.KEY, 12));
+        return block;
+    }
+
+    /** Credits box at the bottom of the launcher home screen. */
+    private LinearLayout creditsBlock() {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(look.px(BLOCK_PAD), look.px(BLOCK_PAD), look.px(BLOCK_PAD), look.px(BLOCK_PAD));
+        block.setBackground(look.outline(Look.FRAME));
+        block.addView(look.caps(this, getString(R.string.zh_credits_title), 16, Look.ACTIVE), wrap());
+        TextView body = look.text(this, getString(R.string.zh_credits_body), Look.SMALL, Look.MUTED, false);
+        body.setSingleLine(false);
+        block.addView(body, row(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
         return block;
     }
 
