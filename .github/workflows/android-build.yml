@@ -44,7 +44,7 @@ env:
   # Pin CCACHE_DIR explicitly (ccache 4.9 on Ubuntu 24.04 defaults to ~/.cache/ccache, not ~/.ccache),
   # compress objects for fast cache upload/download, and allow PCH/mtime sloppiness so incremental builds
   # reuse ~99% of compiled C++ objects.
-  CCACHE_DIR: ${{ runner.temp }}/ccache
+  CCACHE_DIR: /tmp/zhr-ccache
   CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_NOHASHDIR: 'true'
   CCACHE_COMPRESS: 'true'
@@ -105,7 +105,7 @@ jobs:
       # Compiled C/C++ objects (ccache): rolling key saves updated cache on every run.
       - uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ccache
+          path: /tmp/zhr-ccache
           key: ccache-android-v2-${{ github.sha }}-${{ github.run_id }}
           restore-keys: |
             ccache-android-v2-
