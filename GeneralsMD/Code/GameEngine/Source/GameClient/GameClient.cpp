@@ -60,6 +60,7 @@
 #include "GameClient/CampaignManager.h"
 #include "GameClient/CaptureLook.h"
 #include "GameClient/ChallengeGenerals.h"
+#include "GameClient/ClassicTouch.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Diplomacy.h"
@@ -406,6 +407,10 @@ void GameClient::init( void )
 		// ahead of the window system, so the console owns the key above Tab and every key it types
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") GameConsoleTranslator, 5 );
 		// ahead of the windows, so a thumb on a touch control is the control's and not the command bar's
+		// Reforged Mobile Classic @port 2026-12-13 The classic touch model comes first of the two touch
+		// layers: it only does anything in TOUCH_LAYOUT_PC, and it needs the frame tick before the
+		// twin-thumb controls would.
+		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") ClassicTouchTranslator, 7 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") TouchControlsTranslator, 8 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") WindowTranslator,     10 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") MetaEventTranslator,	20 );

@@ -1897,6 +1897,11 @@ InGameUI::InGameUI()
 	m_isAttackCircling	= FALSE;
 
 	m_curRcType = RADIUSCURSOR_NONE;
+	// Reforged Mobile Classic @port 2026-12-13 No aim until a finger points at the battlefield.
+	m_touchAimKnown = FALSE;
+	m_touchAimValid = FALSE;
+	m_touchAimPoint.x = 0;
+	m_touchAimPoint.y = 0;
 	memset( &m_markerAim, 0, sizeof( m_markerAim ) );
 	m_markerAim.type = RADIUSCURSOR_NONE;
 
@@ -2266,14 +2271,19 @@ void InGameUI::handleRadiusCursor()
 	if (m_curRcType != RADIUSCURSOR_NONE && m_markerAim.type == m_curRcType && m_markerAim.endMs == 0)
 	{
 		const MouseIO* mouseIO = TheMouse->getMouseStatus();
+		// Reforged Mobile Classic @port 2026-12-13 On a touchscreen the aim point is reported
+		// explicitly by the gesture (setTouchAimPoint) rather than read out of the mouse object,
+		// whose position between gestures is a leftover, not an answer.  The mouse path is
+		// untouched: m_touchAimKnown is only ever set by the touch layer.
+		const ICoord2D *aimPixel = m_touchAimKnown ? &m_touchAimPoint : &mouseIO->pos;
 		Coord3D pos;
 		const Bool radarOn = TheRadar->isRadarForced()
 									|| ( !TheRadar->isRadarHidden()
 												&& ThePlayerList->getLocalPlayer()
 												&& ThePlayerList->getLocalPlayer()->hasRadar() );
-		Bool hasPos = radarOn && TheRadar->screenPixelToWorld( &mouseIO->pos, &pos );
+		Bool hasPos = radarOn && TheRadar->screenPixelToWorld( aimPixel, &pos );
 		if( !hasPos )
-			hasPos = TheTacticalView->screenToTerrain( &mouseIO->pos, &pos );
+			hasPos = TheTacticalView->screenToTerrain( aimPixel, &pos );
 		if ( TheGlobalData->m_doubleClickAttackMove && m_duringDoubleClickAttackMoveGuardHintTimer > 0 )
 		{
 			m_markerAim.pos = m_duringDoubleClickAttackMoveGuardHintStashedPosition;
@@ -2290,6 +2300,8 @@ void InGameUI::handleRadiusCursor()
 	if (!m_curRadiusCursor.isEmpty())
 	{
 		const MouseIO* mouseIO = TheMouse->getMouseStatus();
+		// Reforged Mobile Classic @port 2026-12-13 Same substitution as above, for the decal.
+		const ICoord2D *aimPixel = m_touchAimKnown ? &m_touchAimPoint : &mouseIO->pos;
 		Coord3D pos;
 
 		//
@@ -2304,9 +2316,9 @@ void InGameUI::handleRadiusCursor()
 												&& ThePlayerList->getLocalPlayer()->hasRadar()
 											);
 
-		Bool hasPos = radarOn && TheRadar->screenPixelToWorld( &mouseIO->pos, &pos );
+		Bool hasPos = radarOn && TheRadar->screenPixelToWorld( aimPixel, &pos );
 		if( !hasPos )// if radar off, or point not on radar
-			hasPos = TheTacticalView->screenToTerrain( &mouseIO->pos, &pos );
+			hasPos = TheTacticalView->screenToTerrain( aimPixel, &pos );
 
 
     if ( TheGlobalData->m_doubleClickAttackMove && m_duringDoubleClickAttackMoveGuardHintTimer > 0 )
@@ -2387,6 +2399,18 @@ void InGameUI::triggerDoubleClickAttackMoveGuardHint( void )
 	// timer stays down rather than parking the hint on the corner of the map for eleven frames.
 	if( TheTacticalView->screenToTerrain( &mouseIO->pos, &m_duringDoubleClickAttackMoveGuardHintStashedPosition ) )
 		m_duringDoubleClickAttackMoveGuardHintTimer = 11;
+}
+
+// Reforged Mobile Classic @port 14/12/2026 The touch entry point (MYSOREZ): the same hint, at the
+// point the double tap ordered -- TheMouse's position is a leftover on a touchscreen, and a finger
+// generates no mouseover hints to create the decal anyway.
+void InGameUI::triggerTouchAttackMoveGuardHint( const Coord3D *pos )
+{
+	if( pos != NULL )
+	{
+		m_duringDoubleClickAttackMoveGuardHintStashedPosition = *pos;
+		m_duringDoubleClickAttackMoveGuardHintTimer = 11;
+	}
 }
 
 
@@ -3973,6 +3997,9 @@ void InGameUI::reset( void )
 
 	// remove any pending GUI command
 	setGUICommand( NULL );
+	// Reforged Mobile Classic @port 2026-12-13 ...and any aim point left from the last match.
+	// setGUICommand() clears it too, but it returns early while a replay is playing.
+	clearTouchAimPoint();
 
 	// remove any build available status
 	placeBuildAvailable( NULL, NULL );
@@ -7898,6 +7925,12 @@ void InGameUI::setGUICommand( const CommandButton *command )
 	// set the command
 	m_pendingGUICommand = command;
 
+	// Reforged Mobile Classic @port 2026-12-13 Arming a command forgets where the last one was
+	// aimed. A mouse cursor is wherever the player physically left it, so it is always a truthful
+	// answer to "where am I aiming"; a touch aim point is a leftover from the previous attempt.
+	// Nothing is drawn again until a finger touches the battlefield and supplies a real point.
+	clearTouchAimPoint();
+
 	// set the mouse cursor for commands that need a targeting or to normal with no command
 	if( command && BitTest( command->getOptions(), COMMAND_OPTION_NEED_TARGET ) && !command->isContextCommand() )
 	{
@@ -7970,7 +8003,13 @@ void InGameUI::placeBuildAvailable( const ThingTemplate *build, Drawable *buildD
 
 	// if building something, no radius cursor, thankew
 	if (build != NULL)
+	{
 		setRadiusCursorNone();
+		// Reforged Mobile Classic @port 2026-12-13 And no stale aim point either: the ghost must
+		// not appear at wherever the player last touched the map before they picked this building.
+		// It appears when a finger points somewhere, and there.
+		clearTouchAimPoint();
+	}
 
 	//
 	// if we're setting another place available, but we're somehow already in the placement

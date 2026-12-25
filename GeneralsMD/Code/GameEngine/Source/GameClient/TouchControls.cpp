@@ -22,6 +22,7 @@
 #include "Common/SpecialPower.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
+#include "GameClient/ClassicTouch.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/DirectStrikeHud.h"
@@ -8742,6 +8743,40 @@ static void pcRightLift( const ICoord2D &at )
 /// the PC layout's share of the translator: the gesture, the long press, and nothing of the keys
 static GameMessageDisposition pcTranslate( const GameMessage *msg )
 {
+	// Reforged Mobile Classic @port: ClassicTouch owns every finger and gesture in TOUCH_LAYOUT_PC.
+	// Keep only the non-gesture backdrop close for Generals Powers and Escape for the big map;
+	// upstream's one-finger pcPress / long-press / pan must not intercept ClassicTouch's messages.
+	if (ClassicTouch_enabled())
+	{
+		switch (msg->getType())
+		{
+			case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN:
+			case GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK:
+			{
+				const ICoord2D &at = msg->getArgument( 0 )->pixel;
+				if (GeneralsExpPoints_touchBack( at.x, at.y, TRUE ))
+					return DESTROY_MESSAGE;
+				return KEEP_MESSAGE;
+			}
+			case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
+			{
+				const ICoord2D &at = msg->getArgument( 0 )->pixel;
+				if (GeneralsExpPoints_touchBack( at.x, at.y, FALSE ))
+					return DESTROY_MESSAGE;
+				return KEEP_MESSAGE;
+			}
+			case GameMessage::MSG_RAW_KEY_DOWN:
+			case GameMessage::MSG_RAW_KEY_UP:
+				if (msg->getArgument( 0 )->integer != KEY_ESC || !(theBigMapOpen || theBigMapEscape))
+					return KEEP_MESSAGE;
+				theBigMapEscape = msg->getType() == GameMessage::MSG_RAW_KEY_DOWN;
+				theBigMapOpen = FALSE;
+				return DESTROY_MESSAGE;
+			default:
+				return KEEP_MESSAGE;
+		}
+	}
+
 	switch (msg->getType())
 	{
 		case GameMessage::MSG_FRAME_TICK:
@@ -8833,6 +8868,9 @@ static GameMessageDisposition pcTranslate( const GameMessage *msg )
 
 Bool TouchControls_pointerDown( Int64 id, Int x, Int y )
 {
+	// Reforged Mobile Classic @port: ClassicTouch owns every finger in TOUCH_LAYOUT_PC.
+	if (ClassicTouch_enabled())
+		return FALSE;
 	// the PC layout: a finger on the map is only ever half a gesture
 	if (pcLayout())
 	{

@@ -2,6 +2,7 @@ package io.github.olcayseygan.zerohourreforged;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -13,6 +14,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.TextureView;
@@ -85,6 +87,8 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
     private LinearLayout addressRow;
     private EditText address;
 
+    // all-files access, for the folder under Documents; remembered to see it granted in onResume
+    private boolean documentsBefore;
     // one log share at a time: the zip is written off the UI thread
     private boolean sharingLogs;
 
@@ -191,6 +195,14 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
             scanner.start();
         if (battle != null)
             battle.resume();
+        // Back from the All files access screen: the move into Documents/ZhReforged runs now, and the
+        // home screen is rebuilt without the storage block.
+        boolean documents = ZeroHourActivity.documentsAllowed();
+        if (homeShown && panel != null && documents && !documentsBefore) {
+            root = ZeroHourActivity.dataFolder(this);
+            home();
+        }
+        documentsBefore = documents;
     }
 
     @Override
@@ -515,6 +527,26 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
 
         blocks.addView(homeBlock(getString(R.string.zh_logs_title), getString(R.string.zh_logs_body), null,
             getString(R.string.zh_logs_share), false, this::shareLogs), homeRow());
+
+        // All files access: with it the game's folder is Documents/ZhReforged, so the player's data,
+        // mods, settings and saves survive an uninstall; the game plays without it from its own folder.
+        if (!ZeroHourActivity.documentsAllowed())
+            blocks.addView(homeBlock(getString(R.string.zh_storage_title), getString(R.string.zh_storage_body), null,
+                getString(R.string.zh_storage_grant), false, this::askDocuments), homeRow());
+    }
+
+    /** Opens Android's All files access screen for this app, where the player flips the switch. */
+    private void askDocuments() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (ActivityNotFoundException again) {
+                // no such screen: the app keeps its own folder
+            }
+        }
     }
 
     /**
@@ -533,6 +565,15 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
                 File zip = new File(getCacheDir(), name);
                 writeLogsZip(zip);
                 shared = publishToDownloads(zip, name);
+                // one for the phone's own file manager, when the folder is public
+                if (ZeroHourActivity.documentsAllowed()) {
+                    try (OutputStream out = new FileOutputStream(new File(root, zip.getName()));
+                         InputStream in = new FileInputStream(zip)) {
+                        copy(in, out);
+                    } catch (IOException e) {
+                        // the Downloads copy is still there
+                    }
+                }
                 zip.delete();
             } catch (IOException e) {
                 android.util.Log.w(Servers.TAG, "log share failed", e);

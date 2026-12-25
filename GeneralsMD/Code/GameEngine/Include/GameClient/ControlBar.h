@@ -391,7 +391,12 @@ public:
 
 	// bleah. shouldn't be const, but is. sue me. (srj)
 	void setFlashCount(Int c) const { LOGIC_CENSUS( CENSUS_CONTROLBAR ); m_flashCount = c; }
-	
+
+	// Reforged Mobile Classic @port 13/12/2026 Fill in a button built in code rather than
+	// parsed from INI -- see ControlBar::initTouchModeButtons for the ones that exist.
+	void initTouchModeButton( GUICommandType command, const char *textLabel,
+														const char *descriptionLabel, const char *buttonImageName );
+
 	// only for ControlBar!
 	void friend_addToList(CommandButton** list) {	m_next = *list;	*list = this; }
 	void friend_setCommandType(GUICommandType c) { m_command = c; }
@@ -1536,6 +1541,17 @@ protected:
 	GameWindow *m_commandWindows[ MAX_COMMANDS_PER_SET ];			///< command window controls for easy access
 	Int m_commandUpgradeRank[ MAX_COMMANDS_PER_SET ];					///< each window's upgradeRank on the bar populateCommand last filled (HotKeyManager::playerButtonKey)
 
+	// Reforged Mobile Classic @port 13/12/2026 Ctrl and Alt for a finger: the touch order
+	// buttons.  Built in code (initTouchModeButtons), never part of a CommandSet from the
+	// game's INI, and placed into free command slots on top of whatever the selection's own
+	// set shows (addTouchOrderButtons).  NULL when the art is missing or this is not a touch
+	// session -- a mouse player has Ctrl and Alt and needs neither.
+	const CommandButton *m_touchForceAttackButton;
+	const CommandButton *m_touchWaypointButton;
+	void initTouchModeButtons();
+	Int collectTouchOrderButtons( const CommandButton *out[], Int maxCount ) const;
+	void addTouchOrderButtons( const CommandSet *commandSet );
+
 
 	/** A player upgrade is researched once, so it goes to exactly one of the selected buildings -
 		* and the bar cannot see the queue an earlier click in this same frame just filled, because
@@ -1614,7 +1630,19 @@ protected:
 
 	WindowLayout *m_buildToolTipLayout;										///< The window that will slide on/display tooltips
 	Bool m_showBuildToolTipLayout;											///< every frame we test to see if we aregoing to continue showing this or not.
+	// Reforged Mobile Classic @port 14/12/2026 Where a finger is held on the bar (MYSOREZ's hold
+	// point): the description a long press reads follows the POINT, not a window pointer, because
+	// the bar rebuilds its command windows underneath the finger.
+	ICoord2D m_touchHoldPoint;
+	Bool m_touchHoldActive;
 public:
+	void setTouchHoldPoint( Int x, Int y, Bool held )
+	{
+		m_touchHoldActive = held;
+		m_touchHoldPoint.x = x;
+		m_touchHoldPoint.y = y;
+	}
+	Bool isBuildTooltipLayoutVisible() const;	///< the command description popup is on screen
 	void showBuildTooltipLayout( GameWindow *cmdButton );
 	void hideBuildTooltipLayout( void );
 	void deleteBuildTooltipLayout( void );
