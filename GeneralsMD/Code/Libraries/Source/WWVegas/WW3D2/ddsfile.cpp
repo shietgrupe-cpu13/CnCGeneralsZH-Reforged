@@ -108,6 +108,15 @@ DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
 		Format==WW3D_FORMAT_DXT3 ||
 		Format==WW3D_FORMAT_DXT4 ||
 		Format==WW3D_FORMAT_DXT5);
+	if (Format!=WW3D_FORMAT_DXT1 &&
+		Format!=WW3D_FORMAT_DXT2 &&
+		Format!=WW3D_FORMAT_DXT3 &&
+		Format!=WW3D_FORMAT_DXT4 &&
+		Format!=WW3D_FORMAT_DXT5)
+	{
+		file->Close();
+		return;
+	}
 
 	MipLevels=SurfaceDesc.MipMapCount;
 	if (MipLevels==0) MipLevels=1;

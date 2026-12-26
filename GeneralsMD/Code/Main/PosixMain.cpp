@@ -564,6 +564,14 @@ int main( int argc, char *argv[] )
 
 		// start the log
 		DEBUG_INIT(DEBUG_FLAGS_DEFAULT);
+#ifdef __ANDROID__
+		{
+			char stderrPath[4096 + 128];
+			snprintf(stderrPath, sizeof(stderrPath), "%s/Command and Conquer Generals Zero Hour Data/Logs/GpuStderr.txt", root);
+			if (freopen(stderrPath, "w", stderr) != NULL)
+				setvbuf(stderr, NULL, _IOLBF, 0);
+		}
+#endif
 		DEBUG_ASSERTCRASH( GameSpeed_readsBeforeMain() == 0, ( "%d reads of the game speed before main: a dynamic initialiser caches it", GameSpeed_readsBeforeMain() ) );
 		initMemoryManager();
 

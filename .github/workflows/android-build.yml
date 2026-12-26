@@ -175,8 +175,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: zerohour-mobile-classic-apk
-          path: |
-            build-android/*.apk
-            build-android/overlay
+          path: build-android/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zerohour-mobile-classic-overlay
+          path: build-android/overlay
           if-no-files-found: error
           retention-days: 30
