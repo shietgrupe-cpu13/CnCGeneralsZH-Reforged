@@ -336,7 +336,27 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
 				continue;
 			uint32_t offset = 0;
 			uint8_t * space = Frame->Upload_Space(Sdl_Level_Upload_Size(image, copy.Native), offset);
-			Sdl_Convert_Level(image, copy.Native, space);
+			if (!Sdl_Convert_Level(image, copy.Native, space)) {
+				fprintf(stderr, "SdlResourceMirror: Sdl_Convert_Level failed fmt=%u %ux%u level=%u native=%d\n",
+					(unsigned)image.format(), image.width(), image.height(), level, copy.Native ? 1 : 0);
+			} else if (level == 0 && !copy.Native && image.format() == D3DFMT_DXT3) {
+				static int s_dxt3Logs = 0;
+				if (s_dxt3Logs < 5) {
+					++s_dxt3Logs;
+					const size_t pixels = (size_t)image.width() * image.height();
+					uint64_t sumR = 0, sumG = 0, sumB = 0;
+					for (size_t px = 0; px < pixels; ++px) {
+						sumB += space[px * 4 + 0];
+						sumG += space[px * 4 + 1];
+						sumR += space[px * 4 + 2];
+					}
+					if (pixels > 0) {
+						fprintf(stderr, "SdlResourceMirror: DXT3 decode #%d %ux%u avgRGB=(%u,%u,%u)\n",
+							s_dxt3Logs, image.width(), image.height(),
+							(unsigned)(sumR / pixels), (unsigned)(sumG / pixels), (unsigned)(sumB / pixels));
+					}
+				}
+			}
 			Frame->Queue_Texture_Upload(copy.Texture, level, image.width(), image.height(), offset,
 				completeChain && level == 0);
 			copy.Versions[level] = image.version();

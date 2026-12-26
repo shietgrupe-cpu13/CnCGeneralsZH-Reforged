@@ -1259,6 +1259,17 @@ void TextureLoadTaskClass::Deinit()
 }
 
 
+static bool is_diag_tex(const char *p)
+{
+	if (p == NULL || p[0] == '\0') return false;
+	char low[512];
+	size_t i = 0;
+	for (; p[i] != '\0' && i + 1 < sizeof(low); ++i)
+		low[i] = (char)((p[i] >= 'A' && p[i] <= 'Z') ? (p[i] - 'A' + 'a') : p[i]);
+	low[i] = '\0';
+	return strstr(low, "rubase") != NULL || strstr(low, "ru-gasr") != NULL || strstr(low, ".psd") != NULL;
+}
+
 bool TextureLoadTaskClass::Begin_Load(void)
 {
 	WWASSERT(TextureLoader::Is_DX8_Thread());
@@ -1271,15 +1282,23 @@ bool TextureLoadTaskClass::Begin_Load(void)
 	}
 
 	bool loaded = false;
+	bool compLoaded = false;
+	bool uncompLoaded = false;
 
 	// if allowed, begin a compressed load
 	if (Texture->Is_Compression_Allowed()) {
-		loaded = Begin_Compressed_Load();
+		loaded = compLoaded = Begin_Compressed_Load();
 	}
 
 	// otherwise, begin an uncompressed load
 	if (!loaded) {
-		loaded = Begin_Uncompressed_Load();
+		loaded = uncompLoaded = Begin_Uncompressed_Load();
+	}
+
+	if (Texture && is_diag_tex(Texture->Get_Full_Path())) {
+		fprintf(stderr, "TEXDIAG Begin_Load '%s' allowComp=%d comp=%d uncomp=%d fmt=%d %ux%u mips=%u tex=%p\n",
+			Texture->Get_Full_Path().Peek_Buffer(), Texture->Is_Compression_Allowed() ? 1 : 0,
+			compLoaded ? 1 : 0, uncompLoaded ? 1 : 0, (int)Format, Width, Height, MipLevelCount, (void *)D3DTexture);
 	}
 
 	// if not loaded, abort.
@@ -1353,6 +1372,18 @@ bool TextureLoadTaskClass::Load(void)
 	// otherwise, load uncompressed mipmaps
 	if (!loaded) {
 		loaded = Load_Uncompressed_Mipmap();
+	}
+
+	if (Texture && is_diag_tex(Texture->Get_Full_Path())) {
+		unsigned char *p0 = Get_Locked_Surface_Ptr(0);
+		if (p0 != NULL) {
+			fprintf(stderr, "TEXDIAG Load '%s' loaded=%d fmt=%d ptr0=%p first8=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+				Texture->Get_Full_Path().Peek_Buffer(), loaded ? 1 : 0, (int)Format, (void *)p0,
+				p0[0], p0[1], p0[2], p0[3], p0[4], p0[5], p0[6], p0[7]);
+		} else {
+			fprintf(stderr, "TEXDIAG Load '%s' loaded=%d fmt=%d ptr0=NULL\n",
+				Texture->Get_Full_Path().Peek_Buffer(), loaded ? 1 : 0, (int)Format);
+		}
 	}
 
 	State = STATE_LOAD_MIPMAP;

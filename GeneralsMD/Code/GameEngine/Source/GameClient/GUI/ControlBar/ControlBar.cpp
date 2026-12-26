@@ -7087,6 +7087,13 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 	m_specialPowerLayout = TheWindowManager->winCreateLayout(layoutName);
 	if (m_specialPowerLayout == NULL)
 	{
+		AsciiString fallbackLayout("GenPowersShortcutBarChina.wnd");
+		DEBUG_LOG(("ControlBar::initSpecialPowershortcutBar - no layout '%s', falling back to '%s'\n", layoutName.str(), fallbackLayout.str()));
+		layoutName = fallbackLayout;
+		m_specialPowerLayout = TheWindowManager->winCreateLayout(layoutName);
+	}
+	if (m_specialPowerLayout == NULL)
+	{
 		// the side's GenPowersShortcutBar<side>.wnd is not in this install: no shortcut bar, no crash
 		DEBUG_LOG(("ControlBar::initSpecialPowershortcutBar - no layout '%s', the powers shortcut bar stays empty\n", layoutName.str()));
 		m_currentlyUsedSpecialPowersButtons = 0;
