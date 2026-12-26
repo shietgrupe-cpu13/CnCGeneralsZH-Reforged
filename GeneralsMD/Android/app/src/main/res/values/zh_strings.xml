@@ -96,6 +96,17 @@
         <item quantity="other">%1$d players</item>
     </plurals>
 
+    <!-- Mods picker: toggles mod folders and .big archives inside <root>/Mods/ -->
+    <string name="zh_mods_title">MODS</string>
+    <string name="zh_mods_choose">MODS</string>
+    <string name="zh_mods_empty_hint">Put mod folders or .big files in Documents/ZhReforged/Mods</string>
+    <string name="zh_mods_none_available">None active · %1$d found in Mods/</string>
+    <string name="zh_mods_active">%1$d active: %2$s</string>
+    <string name="zh_mods_empty_body">No mods found yet.\nCopy mod folders or .big archives into the Mods folder shown above, then reopen this screen.</string>
+    <string name="zh_mods_on">ON</string>
+    <string name="zh_mods_off">OFF</string>
+    <string name="zh_mods_clear">CLEAR</string>
+
     <!-- All files access: the game's folder moves into Documents/ZhReforged and survives an uninstall -->
     <string name="zh_storage_title">YOUR FILES</string>
     <string name="zh_storage_body">Keep the game data, mods, settings and saves in Documents/ZhReforged</string>

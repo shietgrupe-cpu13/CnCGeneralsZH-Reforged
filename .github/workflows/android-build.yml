@@ -58,9 +58,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -89,21 +89,21 @@ jobs:
           ccache --zero-stats
 
       # Third-party tarballs/sources fetched by vendor.sh.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: /tmp/zhr-vendor
           key: vendor-${{ hashFiles('GeneralsMD/Code/Tools/vendor.sh') }}
           restore-keys: vendor-
 
       # Pre-built FFmpeg 8.1.2 static libs for Android arm64 (~3.5 MB, saves ~1.5-2 min every run).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: ffmpeg-cache
         with:
           path: build-android/cmake/ffmpeg
           key: ffmpeg-android-8.1.2-v1-${{ hashFiles('GeneralsMD/Code/Tools/ffmpeg-build-posix.sh', 'GeneralsMD/Code/Tools/vendor.sh') }}
 
       # Compiled C/C++ objects (ccache): rolling key saves updated cache on every run.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: /tmp/zhr-ccache
           key: ccache-android-v2-${{ github.sha }}-${{ github.run_id }}
@@ -111,7 +111,7 @@ jobs:
             ccache-android-v2-
 
       # Gradle caches and wrapper.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -162,7 +162,7 @@ jobs:
           ./build-android.sh
           ccache -s
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: zerohour-mobile-classic-apk
           path: |

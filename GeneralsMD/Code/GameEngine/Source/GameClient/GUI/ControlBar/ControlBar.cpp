@@ -2324,6 +2324,10 @@ ControlBar::ControlBar( void )
 	// Reforged Mobile Classic @port 13/12/2026 made on the first touch session (initTouchModeButtons)
 	m_touchForceAttackButton = NULL;
 	m_touchWaypointButton = NULL;
+	m_touchMoreButton = NULL;
+	m_touchBackButton = NULL;
+	m_touchOrderPage = FALSE;
+	m_touchOrderPageObj = INVALID_ID;
 
 	for( i = 0; i < MAX_PURCHASE_SCIENCE_RANK_1; i++ )
 		m_sciencePurchaseWindowsRank1[i] = NULL;
@@ -4293,6 +4297,8 @@ void ControlBar::reset( void )
 	m_rallyPointDrawableID = INVALID_DRAWABLE_ID;
 	m_standInBuilderID = INVALID_DRAWABLE_ID;
 	m_commandTab = COMMAND_TAB_NONE;
+	m_touchOrderPage = FALSE;
+	m_touchOrderPageObj = INVALID_ID;
 	m_commandTabColumn = 0;
 	// the cells outlive the match: arrow cells get back what they wore before the next one
 	restoreCommandTabArrows();
@@ -6001,10 +6007,11 @@ void CommandButton::cacheButtonImage()
 	Overcharge.  OK_FOR_MULTI_SELECT: both modes apply to whatever is selected. */
 //-------------------------------------------------------------------------------------------------
 void CommandButton::initTouchModeButton( GUICommandType command, const char *textLabel,
-																				 const char *descriptionLabel, const char *buttonImageName )
+																				 const char *descriptionLabel, const char *buttonImageName,
+																				 Bool checkLike )
 {
 	m_command = command;
-	m_options = CHECK_LIKE | OK_FOR_MULTI_SELECT;
+	m_options = ( checkLike ? CHECK_LIKE : 0 ) | OK_FOR_MULTI_SELECT;
 	m_textLabel = textLabel;
 	m_descriptionLabel = descriptionLabel;
 	m_buttonImageName = buttonImageName;
@@ -6061,8 +6068,12 @@ void ControlBar::initTouchModeButtons()
 
 	static const char *const forceAttackImages[] = { "SNForceAttack", "SCCAttack" };
 	static const char *const waypointImages[] = { "SSRally", "TouchIconRally" };
+	static const char *const moreImages[] = { "AmericaProTabPageNext", "ChinaProTabPageNext", "GlaProTabPageNext", "SSRally" };
+	static const char *const backImages[] = { "AmericaProTabPagePrev", "ChinaProTabPagePrev", "GlaProTabPagePrev", "SSRally" };
 	const char *forceAttackImage = firstMappedImage( forceAttackImages, ARRAY_SIZE( forceAttackImages ) );
 	const char *waypointImage = firstMappedImage( waypointImages, ARRAY_SIZE( waypointImages ) );
+	const char *moreImage = firstMappedImage( moreImages, ARRAY_SIZE( moreImages ) );
+	const char *backImage = firstMappedImage( backImages, ARRAY_SIZE( backImages ) );
 
 	if( forceAttackImage != NULL )
 	{
@@ -6083,6 +6094,17 @@ void ControlBar::initTouchModeButtons()
 	}
 	else
 		DEBUG_LOG(( "[touchmodes] no waypoint image; no waypoint button\n" ));
+
+	if( moreImage != NULL && backImage != NULL )
+	{
+		CommandButton *more = TheCommandStore->friend_newCommandButton( "Reforged_Command_TouchMore" );
+		more->initTouchModeButton( GUI_COMMAND_NONE, "GUI:Next", "CONTROLBAR:ToolTipForceAttack", moreImage, FALSE );
+		m_touchMoreButton = more;
+
+		CommandButton *back = TheCommandStore->friend_newCommandButton( "Reforged_Command_TouchBack" );
+		back->initTouchModeButton( GUI_COMMAND_NONE, "GUI:Back", "CONTROLBAR:ToolTipForceAttack", backImage, FALSE );
+		m_touchBackButton = back;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------

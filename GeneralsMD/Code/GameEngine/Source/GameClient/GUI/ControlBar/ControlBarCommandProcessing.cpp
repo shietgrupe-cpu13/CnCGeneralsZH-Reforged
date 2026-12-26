@@ -313,6 +313,14 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 {
 	// get the command pointer from the control user data we put in the button
 	const CommandButton *commandButton = (const CommandButton *)GadgetButtonGetData(control);
+
+	// Reforged Mobile Classic @port: overflow page toggle for Force Attack & Waypoints on full bars
+	if( commandButton != NULL && ( commandButton == m_touchMoreButton || commandButton == m_touchBackButton ) )
+	{
+		m_touchOrderPage = ( commandButton == m_touchMoreButton );
+		markUIDirty();
+		return CBC_COMMAND_USED;
+	}
 	if( !commandButton )
 	{
 		DEBUG_CRASH( ("ControlBar::processCommandUI() -- Button activated has no data. Ignoring...") );

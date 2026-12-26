@@ -53,6 +53,7 @@
 #include "GameClient/GadgetRadioButton.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GlobalLanguage.h"
+#include "GameClient/ClassicTouch.h"
 #include "GameClient/TouchUI.h"
 #include "Common/ControlServer.h"
 #include "Lib/Clock.h"
@@ -1033,7 +1034,10 @@ void GameWindowManager::touchScroll( const ICoord2D &at, Int pixels )
 Bool GameWindowManager::touchGesture( GameWindowMessage msg, ICoord2D *mousePos, void *data,
 																			WinInputReturnCode *returnCode )
 {
-	if( theTouchReplay || !TouchUI_enabled() || mousePos == NULL )
+	// Reforged Mobile Classic @port: ClassicTouch owns all touch taps, drags, list scrolls and flings
+	// in TOUCH_LAYOUT_PC; running GameWindowManager's own touch gesture layer on top of ClassicTouch's
+	// synthesized mouse events cancels button presses (touchCancelPress) and swallows GWM_LEFT_UP.
+	if( theTouchReplay || !TouchUI_enabled() || ClassicTouch_enabled() || mousePos == NULL )
 		return FALSE;
 	const UnsignedInt now = Clock_Milliseconds();
 	const Int slop = TouchUI_tapSlop();
@@ -1255,8 +1259,10 @@ void GameWindowManager::touchKeyboardPan( void )
 
 void GameWindowManager::touchUpdate( void )
 {
-	if( !TouchUI_enabled() )
+	if( !TouchUI_enabled() || ClassicTouch_enabled() )
 	{
+		thePress.down = FALSE;
+		thePress.held = FALSE;
 		theFling.scroll = TOUCH_SCROLL_NONE;
 		return;
 	}

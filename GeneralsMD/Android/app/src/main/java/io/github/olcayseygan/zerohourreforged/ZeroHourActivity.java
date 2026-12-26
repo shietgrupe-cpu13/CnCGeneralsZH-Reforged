@@ -239,6 +239,16 @@ public class ZeroHourActivity extends SDLActivity {
             arguments.add("-language");
             arguments.add(language);
         }
+        // Selected mods from the launcher (repeatable -mod <path>, preserving spaces in folder/file names)
+        ArrayList<String> mods = getIntent() != null ? getIntent().getStringArrayListExtra("mods") : null;
+        if (mods != null) {
+            for (String modPath : mods) {
+                if (modPath != null && !modPath.isEmpty()) {
+                    arguments.add("-mod");
+                    arguments.add(modPath);
+                }
+            }
+        }
         // a test run's own switches: adb shell am start -n <package>/<activity> --es args "-autoskirmish 2"
         String extra = getIntent() != null ? getIntent().getStringExtra("args") : null;
         if (extra != null && !extra.trim().isEmpty())

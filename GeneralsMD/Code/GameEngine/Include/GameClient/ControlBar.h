@@ -395,7 +395,8 @@ public:
 	// Reforged Mobile Classic @port 13/12/2026 Fill in a button built in code rather than
 	// parsed from INI -- see ControlBar::initTouchModeButtons for the ones that exist.
 	void initTouchModeButton( GUICommandType command, const char *textLabel,
-														const char *descriptionLabel, const char *buttonImageName );
+														const char *descriptionLabel, const char *buttonImageName,
+														Bool checkLike = TRUE );
 
 	// only for ControlBar!
 	void friend_addToList(CommandButton** list) {	m_next = *list;	*list = this; }
@@ -1548,9 +1549,13 @@ protected:
 	// session -- a mouse player has Ctrl and Alt and needs neither.
 	const CommandButton *m_touchForceAttackButton;
 	const CommandButton *m_touchWaypointButton;
+	const CommandButton *m_touchMoreButton;
+	const CommandButton *m_touchBackButton;
+	Bool m_touchOrderPage;								///< TRUE while showing page 2 of overflow touch order buttons
+	ObjectID m_touchOrderPageObj;					///< selection whose overflow page is open; resets on selection change
 	void initTouchModeButtons();
 	Int collectTouchOrderButtons( const CommandButton *out[], Int maxCount ) const;
-	void addTouchOrderButtons( const CommandSet *commandSet );
+	void addTouchOrderButtons( const CommandSet *commandSet, Object *obj );
 
 
 	/** A player upgrade is researched once, so it goes to exactly one of the selected buildings -

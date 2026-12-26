@@ -581,37 +581,111 @@ Int ControlBar::collectTouchOrderButtons( const CommandButton *out[], Int maxCou
 	second page of orders when they do not all fit (transports, builders).  Not ported yet: with
 	no free slot the buttons simply stay off the bar. */
 //-------------------------------------------------------------------------------------------------
-void ControlBar::addTouchOrderButtons( const CommandSet *commandSet )
+void ControlBar::addTouchOrderButtons( const CommandSet *commandSet, Object *obj )
 {
 	// an open command tab covers the grid and repopulates it when it closes
 	if( m_commandTab != COMMAND_TAB_NONE )
 		return;
 
+	const ObjectID curID = obj ? obj->getID() : INVALID_ID;
+	if( curID != m_touchOrderPageObj )
+	{
+		m_touchOrderPage = FALSE;
+		m_touchOrderPageObj = curID;
+	}
+
 	const CommandButton *wanted[ 2 ];
 	const Int count = collectTouchOrderButtons( wanted, ARRAY_SIZE( wanted ) );
 	if( count == 0 )
+	{
+		m_touchOrderPage = FALSE;
 		return;
+	}
 
 	Int freeSlots[ MAX_COMMANDS_PER_SET ];
 	Int freeCount = 0;
-	for( Int i = MAX_COMMANDS_PER_SET - 1; i >= 0 && freeCount < count; --i )
+	Int lastSlot = -1;
+	for( Int i = MAX_COMMANDS_PER_SET - 1; i >= 0; --i )
 	{
 		if( m_commandWindows[ i ] == NULL )
 			continue;
+		if( lastSlot < 0 )
+			lastSlot = i;
 		if( commandSet != NULL && commandSet->getCommandButton( i ) != NULL )
 			continue;
 		freeSlots[ freeCount++ ] = i;
 	}
-	if( freeCount < count )
+
+	// Normal case: enough free cells on page 1 for all wanted touch order buttons.
+	if( freeCount >= count )
+	{
+		m_touchOrderPage = FALSE;
+		for( Int b = 0; b < count; ++b )
+		{
+			GameWindow *win = m_commandWindows[ freeSlots[ b ] ];
+			win->winHide( FALSE );
+			win->winEnable( TRUE );
+			setControlCommand( win, wanted[ b ] );
+		}
+		return;
+	}
+
+	// Overflow case (full transports, dozers, heavy mod units): put a More arrow in a free slot
+	// (or the last cell if completely full, carrying the displaced command onto page 2 so no unit
+	// command is ever lost).
+	if( m_touchMoreButton == NULL || m_touchBackButton == NULL || lastSlot < 0 )
 		return;
 
+	const Int toggleSlot = ( freeCount > 0 ) ? freeSlots[ 0 ] : lastSlot;
+	const CommandButton *displaced = ( freeCount == 0 && commandSet != NULL ) ? commandSet->getCommandButton( lastSlot ) : NULL;
+	if( displaced != NULL && BitTest( displaced->getOptions(), SCRIPT_ONLY ) )
+		displaced = NULL;
+
+	if( !m_touchOrderPage )
+	{
+		GameWindow *toggleWin = m_commandWindows[ toggleSlot ];
+		toggleWin->winHide( FALSE );
+		toggleWin->winEnable( TRUE );
+		setControlCommand( toggleWin, m_touchMoreButton );
+		return;
+	}
+
+	// Page 2: hide page-1 commands, show Force Attack / Waypoints (plus any displaced command),
+	// and put the Back arrow in toggleSlot.
+	for( Int i = 0; i < MAX_COMMANDS_PER_SET; ++i )
+		if( m_commandWindows[ i ] != NULL )
+			m_commandWindows[ i ]->winHide( TRUE );
+
+	Int nextSlot = 0;
 	for( Int b = 0; b < count; ++b )
 	{
-		GameWindow *win = m_commandWindows[ freeSlots[ b ] ];
+		while( nextSlot < MAX_COMMANDS_PER_SET && ( m_commandWindows[ nextSlot ] == NULL || nextSlot == toggleSlot ) )
+			++nextSlot;
+		if( nextSlot >= MAX_COMMANDS_PER_SET )
+			break;
+		GameWindow *win = m_commandWindows[ nextSlot++ ];
 		win->winHide( FALSE );
 		win->winEnable( TRUE );
 		setControlCommand( win, wanted[ b ] );
 	}
+
+	if( displaced != NULL )
+	{
+		while( nextSlot < MAX_COMMANDS_PER_SET && ( m_commandWindows[ nextSlot ] == NULL || nextSlot == toggleSlot ) )
+			++nextSlot;
+		if( nextSlot < MAX_COMMANDS_PER_SET )
+		{
+			GameWindow *win = m_commandWindows[ nextSlot++ ];
+			win->winHide( FALSE );
+			win->winEnable( TRUE );
+			setControlCommand( win, displaced );
+		}
+	}
+
+	GameWindow *backWin = m_commandWindows[ toggleSlot ];
+	backWin->winHide( FALSE );
+	backWin->winEnable( TRUE );
+	setControlCommand( backWin, m_touchBackButton );
 }
 
 
@@ -914,8 +988,8 @@ void ControlBar::populateCommand( Object *obj )
 	}  // end if
 
 	// Reforged Mobile Classic @port 13/12/2026 the touch order buttons go into the cells the set
-	// left empty, after it has filled the rest
-	addTouchOrderButtons( commandSet );
+	// left empty, after it has filled the rest (or onto an overflow page when full)
+	addTouchOrderButtons( commandSet, obj );
 
 	//
 	// to avoid a one frame delay where windows may become enabled/disabled, run the update
@@ -1596,6 +1670,9 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 																												GameWindow *applyToWin,
 																												Bool forceDisabledEvaluation ) const
 {
+	if( command == m_touchMoreButton || command == m_touchBackButton )
+		return COMMAND_AVAILABLE;
+
 	if(	command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT 
 			|| command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )
 	{

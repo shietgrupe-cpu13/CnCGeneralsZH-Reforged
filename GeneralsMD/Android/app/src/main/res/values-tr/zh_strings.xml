@@ -83,6 +83,16 @@
         <item quantity="other">%1$d oyuncu</item>
     </plurals>
 
+    <string name="zh_mods_title">MODLAR</string>
+    <string name="zh_mods_choose">MODLAR</string>
+    <string name="zh_mods_empty_hint">Mod klasörlerini veya .big dosyalarını Documents/ZhReforged/Mods içine koyun</string>
+    <string name="zh_mods_none_available">Etkin mod yok · Mods/ içinde %1$d bulundu</string>
+    <string name="zh_mods_active">%1$d etkin: %2$s</string>
+    <string name="zh_mods_empty_body">Henüz mod bulunamadı.\nMod klasörlerini veya .big dosyalarını yukarıdaki Mods klasörüne kopyalayıp bu ekranı yeniden açın.</string>
+    <string name="zh_mods_on">AÇIK</string>
+    <string name="zh_mods_off">KAPALI</string>
+    <string name="zh_mods_clear">TEMİZLE</string>
+
     <!-- The logs as one zip, shared from the home screen -->
     <string name="zh_logs_title">TANILAMA</string>
     <string name="zh_logs_body">Günlükler ve ayarlar tek zip</string>

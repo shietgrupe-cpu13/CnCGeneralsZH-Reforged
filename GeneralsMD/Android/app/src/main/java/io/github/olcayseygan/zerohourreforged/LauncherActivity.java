@@ -41,6 +41,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -451,6 +453,9 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
             args = args != null ? args + " " + online : online;
         if (args != null)
             game.putExtra("args", args);
+        ArrayList<String> modPaths = enabledModPaths();
+        if (!modPaths.isEmpty())
+            game.putStringArrayListExtra("mods", modPaths);
         startActivity(game);
         finish();
     }
@@ -524,6 +529,9 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
             });
         ((Look.Key) online.getTag()).setEnabled(onlineOpen && server != null);
         blocks.addView(online, homeRow());
+
+        blocks.addView(homeBlock(getString(R.string.zh_mods_title), modsSummary(), null,
+            getString(R.string.zh_mods_choose), false, this::showMods), homeRow());
 
         blocks.addView(homeBlock(getString(R.string.zh_logs_title), getString(R.string.zh_logs_body), null,
             getString(R.string.zh_logs_share), false, this::shareLogs), homeRow());
@@ -787,6 +795,153 @@ public class LauncherActivity extends Activity implements Transfer.Listener, Gam
         LinearLayout foot = foot();
         addKey(foot, getString(R.string.zh_back), false, false, this::home);
         foot.addView(spacer());
+        panel.addView(foot, row(ViewGroup.LayoutParams.MATCH_PARENT, Look.PRIMARY_KEY, 12));
+    }
+
+    // ---------------------------------------------------------------------------------- mods
+
+    private static final String PREF_ENABLED_MODS = "enabledMods";
+
+    private File modsFolder() {
+        return new File(root, "Mods");
+    }
+
+    /** Discovers mod subdirectories and .big files inside <root>/Mods/, sorted alphabetically. */
+    private List<File> discoverMods() {
+        List<File> found = new ArrayList<>();
+        File dir = modsFolder();
+        File[] entries = dir.isDirectory() ? dir.listFiles() : null;
+        if (entries == null)
+            return found;
+        for (File entry : entries) {
+            if (entry.getName().startsWith("."))
+                continue;
+            if (entry.isDirectory())
+                found.add(entry);
+            else if (entry.isFile() && entry.getName().toLowerCase(Locale.US).endsWith(".big"))
+                found.add(entry);
+        }
+        Collections.sort(found, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        return found;
+    }
+
+    /** Enabled mod names in stacking order, pruned to those currently present in <root>/Mods/. */
+    private List<String> enabledModNames() {
+        List<String> enabled = new ArrayList<>();
+        String saved = prefs != null ? prefs.getString(PREF_ENABLED_MODS, "") : "";
+        if (saved == null || saved.isEmpty())
+            return enabled;
+        File dir = modsFolder();
+        for (String name : saved.split("\n")) {
+            if (name.isEmpty())
+                continue;
+            File candidate = new File(dir, name);
+            if ((candidate.isDirectory() || candidate.isFile()) && !enabled.contains(name))
+                enabled.add(name);
+        }
+        return enabled;
+    }
+
+    private void saveEnabledModNames(List<String> names) {
+        if (prefs == null)
+            return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < names.size(); i++) {
+            if (i > 0)
+                sb.append('\n');
+            sb.append(names.get(i));
+        }
+        prefs.edit().putString(PREF_ENABLED_MODS, sb.toString()).apply();
+    }
+
+    /** Absolute paths of enabled mods, passed as repeatable -mod arguments to ZeroHourActivity. */
+    private ArrayList<String> enabledModPaths() {
+        ArrayList<String> paths = new ArrayList<>();
+        File dir = modsFolder();
+        for (String name : enabledModNames()) {
+            File f = new File(dir, name);
+            if (f.exists())
+                paths.add(f.getAbsolutePath());
+        }
+        return paths;
+    }
+
+    private String modsSummary() {
+        List<String> active = enabledModNames();
+        if (active.isEmpty()) {
+            int available = discoverMods().size();
+            if (available > 0)
+                return getString(R.string.zh_mods_none_available, available);
+            return getString(R.string.zh_mods_empty_hint);
+        }
+        StringBuilder names = new StringBuilder();
+        for (int i = 0; i < active.size(); i++) {
+            if (i > 0)
+                names.append(", ");
+            names.append(active.get(i));
+        }
+        return getString(R.string.zh_mods_active, active.size(), names.toString());
+    }
+
+    /** Lets the player toggle one or more mods from <root>/Mods/ (folders or .big archives). */
+    private void showMods() {
+        File dir = modsFolder();
+        if (!dir.exists())
+            dir.mkdirs();
+        List<File> all = discoverMods();
+        List<String> active = enabledModNames();
+        String folderHint = ZeroHourActivity.documentsAllowed()
+            ? "Documents/" + ZeroHourActivity.DOCUMENTS_FOLDER + "/Mods"
+            : dir.getAbsolutePath();
+        newPanel(getString(R.string.zh_mods_title), folderHint);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(rows);
+        panel.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        ((LinearLayout.LayoutParams) scroll.getLayoutParams()).topMargin = look.px(12);
+        if (all.isEmpty()) {
+            TextView empty = look.text(this, getString(R.string.zh_mods_empty_body), Look.BODY, Look.MUTED, false);
+            empty.setSingleLine(false);
+            rows.addView(empty, row(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        } else {
+            for (final File mod : all) {
+                final String name = mod.getName();
+                final int order = active.indexOf(name);
+                final boolean on = order >= 0;
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(look.px(16), 0, look.px(16), 0);
+                row.setBackground(look.outline(on ? Look.EDGE_LIT : Look.FRAME));
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+                String tag = mod.isDirectory() ? "DIR" : Transfer.size(mod.length());
+                row.addView(look.text(this, name, Look.BODY, on ? Look.WHITE : Look.SOFT, on), p);
+                row.addView(look.text(this, tag, Look.SMALL, Look.MUTED, false), wrap());
+                TextView state = look.text(this, on ? ("#" + (order + 1) + " " + getString(R.string.zh_mods_on)) : getString(R.string.zh_mods_off),
+                    Look.BODY, on ? Look.ACTIVE : Look.MUTED, on);
+                state.setGravity(Gravity.END);
+                state.setMinWidth(look.px(96));
+                row.addView(state, wrap());
+                row.setOnClickListener(v -> {
+                    List<String> updated = enabledModNames();
+                    if (updated.contains(name))
+                        updated.remove(name);
+                    else
+                        updated.add(name);
+                    saveEnabledModNames(updated);
+                    showMods();
+                });
+                rows.addView(row, row(ViewGroup.LayoutParams.MATCH_PARENT, Look.KEY, rows.getChildCount() == 0 ? 0 : Look.GAP));
+            }
+        }
+        LinearLayout foot = foot();
+        addKey(foot, getString(R.string.zh_back), false, false, this::home);
+        foot.addView(spacer());
+        if (!active.isEmpty())
+            addKey(foot, getString(R.string.zh_mods_clear), false, false, () -> {
+                saveEnabledModNames(Collections.emptyList());
+                showMods();
+            });
         panel.addView(foot, row(ViewGroup.LayoutParams.MATCH_PARENT, Look.PRIMARY_KEY, 12));
     }
 

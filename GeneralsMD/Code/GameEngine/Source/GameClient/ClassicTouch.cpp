@@ -62,10 +62,16 @@ const UnsignedInt LONG_PRESS_MS = 600;
 // a drag) is untouched.
 const UnsignedInt SELECT_HOLD_MS = 250;
 
-// Single dead-zone distance is the ONLY thing deciding tap vs. drag -- no settle timer.  16px
-// doubles as both the standard Android touch-slop range and enough slack to absorb
-// stationary-hold tremor while waiting out LONG_PRESS_MS.
+// Single dead-zone distance is the ONLY thing deciding tap vs. drag -- no settle timer.
+// Scaled with TouchUI dp so high-DPI phones (e.g. 2712x1220) do not turn a normal thumb tap
+// into a scroll or pan; menus get slightly more slack than battlefield drags.
 const Real TAP_DEAD_ZONE_PX = 16.0f;
+
+Real tapDeadZonePx( Bool inMenu )
+{
+	const Real dpSlop = (Real)TouchUI_dp( inMenu ? 16.0f : 10.0f );
+	return dpSlop > TAP_DEAD_ZONE_PX ? dpSlop : TAP_DEAD_ZONE_PX;
+}
 
 // Double-tap: select all of the clicked unit's type on screen, matching the PC's double-click.
 // 350ms/40px roughly matches Android's own double-tap timeout plus slack for finger imprecision.
@@ -528,7 +534,7 @@ void handleFingerDown( Int64 fingerID, Int px, Int py )
 		// finger's.  (MYSOREZ: "the mouse's own position each pass is the
 		// finger's, not the cursor's".)
 		if( TheMouse != NULL )
-			TheMouse->setPosition( px, py );
+			TheMouse->setTouchCursorPos( px, py );
 
 		// A finger landing directly on a GUI window skips the PENDING classification and gets
 		// a REAL, immediate LEFT_BUTTON_DOWN instead: holding a group-panel button must start
@@ -689,7 +695,7 @@ void handleFingerMotion( Int64 fingerID, Int px, Int py, UnsignedInt timestampMs
 		// replayed wheel notches go to is the one under it
 		if( ( s_touch.phase == TouchState::UI_PRESS || s_touch.phase == TouchState::PENDING ||
 				s_touch.phase == TouchState::LIST_SCROLL ) && TheMouse != NULL )
-			TheMouse->setPosition( px, py );
+			TheMouse->setTouchCursorPos( px, py );
 		if( s_touch.phase == TouchState::PANNING )
 			recordPanSample( (Real)px, (Real)py, timestampMs );
 		if( s_touch.phase == TouchState::TWOFINGER )
@@ -710,8 +716,9 @@ void handleFingerMotion( Int64 fingerID, Int px, Int py, UnsignedInt timestampMs
 
 	if( s_touch.phase == TouchState::PENDING && fingerID == s_touch.finger1 )
 	{
+		const Bool inRealGame = ( TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() );
 		const Real moved = fabsf( (Real)px - (Real)s_touch.downX ) + fabsf( (Real)py - (Real)s_touch.downY );
-		if( moved >= TAP_DEAD_ZONE_PX )
+		if( moved >= tapDeadZonePx( !inRealGame ) )
 		{
 			// A drag that started on a list scrolls the list, not the camera.  Re-hit-tested at
 			// the press point rather than trusting the pointer taken at touch-down: a screen
@@ -879,6 +886,8 @@ void handleFingerUp( Int64 fingerID, Bool canceled, Int px, Int py, UnsignedInt 
 				ICoord2D uiPoint;
 				uiPoint.x = s_touch.downX;
 				uiPoint.y = s_touch.downY;
+				if( TheMouse != NULL )
+					TheMouse->setTouchCursorPos( uiPoint.x, uiPoint.y );
 
 				// Hover first, and as its own pass.  winProcessMouseEvent does its
 				// enter/leave tracking at the very end, and only while no window is
@@ -1063,7 +1072,7 @@ void handleFingerUp( Int64 fingerID, Bool canceled, Int px, Int py, UnsignedInt 
 				const Real movedFromDown = fabsf( (Real)px - (Real)s_touch.downX )
 				                         + fabsf( (Real)py - (Real)s_touch.downY );
 				if( ( Clock_Milliseconds() - s_touch.downTicks ) >= LONG_PRESS_MS &&
-				    movedFromDown < TAP_DEAD_ZONE_PX )
+				    movedFromDown < tapDeadZonePx( FALSE ) )
 				{
 					TouchInput::cancelOrDeselect();
 				}
@@ -1113,6 +1122,8 @@ void handleFingerUp( Int64 fingerID, Bool canceled, Int px, Int py, UnsignedInt 
 			// hold was a read or the OS took the touch away.
 			const Bool readHold = ( Clock_Milliseconds() - s_touch.downTicks ) >= LONG_PRESS_MS &&
 				TouchInput::isDescriptionShown();
+			if( TheMouse != NULL )
+				TheMouse->setTouchCursorPos( s_touch.downX, s_touch.downY );
 			pushMousePosition( s_touch.downX, s_touch.downY );
 			if( s_touch.deferredPress )
 			{
