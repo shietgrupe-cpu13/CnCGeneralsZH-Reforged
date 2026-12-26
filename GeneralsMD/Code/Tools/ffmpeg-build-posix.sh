@@ -77,6 +77,11 @@ if [ -n "$target_os" ]; then
 fi
 version=8.1.2
 
+if [ "${ZH_FFMPEG_USE_CACHE:-0}" = "1" ] && [ -s "$prefix/lib/libavcodec.a" ] && [ -s "$prefix/include/libavcodec/avcodec.h" ]; then
+  echo "ffmpeg-build-posix: reusing cached FFmpeg $version in $prefix"
+  exit 0
+fi
+
 rm -rf "$work" "$prefix"
 mkdir -p "$work/tmp"
 export TMPDIR="$work/tmp"

@@ -46,11 +46,14 @@ env:
   # reuse ~99% of compiled C++ objects.
   CCACHE_DIR: /tmp/zhr-ccache
   CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_COMPILERCHECK: string:ndk-27.2.12479018
   CCACHE_NOHASHDIR: 'true'
   CCACHE_COMPRESS: 'true'
   CCACHE_COMPRESSLEVEL: '1'
   CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
   CCACHE_MAXSIZE: 2G
+  ZH_FFMPEG_USE_CACHE: '1'
+  ZH_PREBUILT_LIBMAIN: '1'
 
 jobs:
   apk:
@@ -86,7 +89,6 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
           fi
-          ccache --zero-stats
 
       # Third-party tarballs/sources fetched by vendor.sh.
       - uses: actions/cache@v6
@@ -95,20 +97,27 @@ jobs:
           key: vendor-${{ hashFiles('GeneralsMD/Code/Tools/vendor.sh') }}
           restore-keys: vendor-
 
-      # Pre-built FFmpeg 8.1.2 static libs for Android arm64 (~3.5 MB, saves ~1.5-2 min every run).
+      # Pre-built FFmpeg 8.1.2 static libs for Android arm64 (~3.5 MB, saves ~2.5 min every run).
       - uses: actions/cache@v6
         id: ffmpeg-cache
         with:
           path: build-android/cmake/ffmpeg
           key: ffmpeg-android-8.1.2-v1-${{ hashFiles('GeneralsMD/Code/Tools/ffmpeg-build-posix.sh', 'GeneralsMD/Code/Tools/vendor.sh') }}
 
-      # Compiled C/C++ objects (ccache): rolling key saves updated cache on every run.
+      # Pre-built libmain.so for exact C++ source hash: Java/icon/resource-only builds finish in ~1 min!
+      - uses: actions/cache@v6
+        id: libmain-cache
+        with:
+          path: build-android/cmake/libmain.so
+          key: libmain-android-v1-${{ hashFiles('GeneralsMD/Code/**') }}
+
+      # Compiled C/C++ objects (ccache): rolling key with content-independent compiler check.
       - uses: actions/cache@v6
         with:
           path: /tmp/zhr-ccache
-          key: ccache-android-v2-${{ github.sha }}-${{ github.run_id }}
+          key: ccache-android-v3-${{ github.sha }}-${{ github.run_id }}
           restore-keys: |
-            ccache-android-v2-
+            ccache-android-v3-
 
       # Gradle caches and wrapper.
       - uses: actions/cache@v6
@@ -159,6 +168,7 @@ jobs:
 
       - name: Build the APK
         run: |
+          ccache --zero-stats
           ./build-android.sh
           ccache -s
 

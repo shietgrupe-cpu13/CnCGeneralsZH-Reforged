@@ -151,32 +151,36 @@ fi
 
 # --- configure and build libmain.so ---
 mkdir -p "$BUILD"
-cached=
-if [ -e "$BUILD/cmake/CMakeCache.txt" ]; then
-  cached=$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=\(.*\)$/\1/p' "$BUILD/cmake/CMakeCache.txt" | tr -d '\r' | head -n 1)
-fi
-if [ ! -e "$BUILD/cmake/build.ninja" ] || [ "$cached" != "$CONFIG" ]; then
-  echo "[android] configuring"
-  # ccache, when the machine has it, keeps compiled objects between builds -- a CI run that
-  # changes a few files then reuses the rest instead of compiling the engine again.
-  launcher_args=()
-  if command -v ccache >/dev/null 2>&1; then
-    launcher_args+=("-DCMAKE_C_COMPILER_LAUNCHER=ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
-    echo "[android] ccache: on ($(ccache -s 2>/dev/null | grep -i 'cache size' || echo enabled))"
+if [ "${ZH_PREBUILT_LIBMAIN:-0}" = "1" ] && [ -s "$BUILD/cmake/libmain.so" ]; then
+  echo "[android] reusing cached libmain.so ($(du -h "$BUILD/cmake/libmain.so" | cut -f1))"
+else
+  cached=
+  if [ -e "$BUILD/cmake/CMakeCache.txt" ]; then
+    cached=$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=\(.*\)$/\1/p' "$BUILD/cmake/CMakeCache.txt" | tr -d '\r' | head -n 1)
   fi
-  "$CMAKE" -S "$(native "$SRC")" -B "$(native "$BUILD/cmake")" -G Ninja \
-    -DCMAKE_MAKE_PROGRAM="$(native "$NINJA")" \
-    -DCMAKE_TOOLCHAIN_FILE="$(native "$NDK/build/cmake/android.toolchain.cmake")" \
-    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-$API" -DANDROID_STL=c++_static \
-    -DCMAKE_BUILD_TYPE="$CONFIG" \
-    ${launcher_args[@]+"${launcher_args[@]}"} \
-    -DZH_HOST_BUILD_FINGERPRINT="$(native "$FINGERPRINT")" || fail "configure failed."
-fi
-echo "[android] building libmain.so"
-if ! "$CMAKE" --build "$(native "$BUILD/cmake")" --target generals 2>&1 | tee "$BUILD/build.log"; then
-  echo "[android] first errors (whole log: $BUILD/build.log):" >&2
-  grep -m 25 -E "error:|undefined (reference|symbol)|FAILED:" "$BUILD/build.log" >&2 || true
-  fail "build failed."
+  if [ ! -e "$BUILD/cmake/build.ninja" ] || [ "$cached" != "$CONFIG" ]; then
+    echo "[android] configuring"
+    # ccache, when the machine has it, keeps compiled objects between builds -- a CI run that
+    # changes a few files then reuses the rest instead of compiling the engine again.
+    launcher_args=()
+    if command -v ccache >/dev/null 2>&1; then
+      launcher_args+=("-DCMAKE_C_COMPILER_LAUNCHER=ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
+      echo "[android] ccache: on ($(ccache -s 2>/dev/null | grep -i 'cache size' || echo enabled))"
+    fi
+    "$CMAKE" -S "$(native "$SRC")" -B "$(native "$BUILD/cmake")" -G Ninja \
+      -DCMAKE_MAKE_PROGRAM="$(native "$NINJA")" \
+      -DCMAKE_TOOLCHAIN_FILE="$(native "$NDK/build/cmake/android.toolchain.cmake")" \
+      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-$API" -DANDROID_STL=c++_static \
+      -DCMAKE_BUILD_TYPE="$CONFIG" \
+      ${launcher_args[@]+"${launcher_args[@]}"} \
+      -DZH_HOST_BUILD_FINGERPRINT="$(native "$FINGERPRINT")" || fail "configure failed."
+  fi
+  echo "[android] building libmain.so"
+  if ! "$CMAKE" --build "$(native "$BUILD/cmake")" --target generals 2>&1 | tee "$BUILD/build.log"; then
+    echo "[android] first errors (whole log: $BUILD/build.log):" >&2
+    grep -m 25 -E "error:|undefined (reference|symbol)|FAILED:" "$BUILD/build.log" >&2 || true
+    fail "build failed."
+  fi
 fi
 [ -e "$BUILD/cmake/libmain.so" ] || fail "the build made no libmain.so."
 
